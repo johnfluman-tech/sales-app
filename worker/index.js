@@ -2,6 +2,7 @@ var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
 // src/index.js
+import { handleSourcing, syncReplies } from "./sourcing.js";
 var ALLOWED_DOMAIN = "intransittech.com";
 var SESSION_TTL_S = 8 * 60 * 60;
 var GOOGLE_TOKENINFO = "https://oauth2.googleapis.com/tokeninfo";
@@ -15,7 +16,7 @@ function corsHeaders(request) {
   const origin = request.headers.get("Origin");
   return {
     "Access-Control-Allow-Origin": origin || "*",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, X-Google-Token, X-Session-Token",
     "Access-Control-Allow-Credentials": "true",
     "Access-Control-Max-Age": "86400"
@@ -970,6 +971,10 @@ var index_default = {
       const session2 = await getSession(request, env);
       return handleSendAlert(request, session2);
     }
+    // Server-to-server (hub / tests / Claude): Bearer HUB_SECRET may call /sourcing/* only
+    if (path.startsWith("/sourcing/") && env.HUB_SECRET && request.headers.get("Authorization") === "Bearer " + env.HUB_SECRET) {
+      return handleSourcing(request, env, { email: "automation@intransittech.com" }, url, (body, status = 200) => jsonResponse(body, request, status));
+    }
     const session = await getSession(request, env);
     if (!session) {
       return jsonResponse({ error: "Unauthorized \u2014 session required" }, request, 401);
@@ -1023,7 +1028,14 @@ var index_default = {
     }
     if (path.startsWith("/sheets/")) return handleSheets(request, url, env, session);
     if (path === "/ai") return handleAI(request, env);
+    // Dec 2026: Sourcing tab (RFQs to brokers, replies, vendor scorecard) — shared by the whole team, see sourcing.js
+    if (path.startsWith("/sourcing/")) return handleSourcing(request, env, session, url, (body, status = 200) => jsonResponse(body, request, status));
     return new Response("Not Found", { status: 404, headers: corsHeaders(request) });
+  },
+  // Cron (wrangler [triggers]): every 10 min pull broker replies that came to sourcing@ into the Sourcing tab
+  async scheduled(event, env, ctx) {
+    if (event.cron === "0 12 * * *") return;   // the original daily trigger has no job of its own
+    ctx.waitUntil(syncReplies(env).catch((e) => console.log("[SOURCING] sync failed", String(e && e.message || e))));
   }
 };
 export {

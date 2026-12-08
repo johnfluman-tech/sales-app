@@ -40,3 +40,13 @@ id = "4fae6c54cdb34a06967f145a9ed139ce"
 
 [triggers]
 crons = ["0 12 * * *"]
+
+# Sourcing tab (Dec 2026): worker→worker calls must use service bindings (plain fetch to *.workers.dev = CF error 1042)
+[[services]]
+binding = "RADAR"
+service = "intransit-radar"
+
+[[services]]
+binding = "HUB"
+service = "intransit-hub"
+# Secret added for Sourcing: HUB_SECRET (hub /api/gmail-token + radar /api/src/*; also lets server-to-server calls hit /sourcing/*)

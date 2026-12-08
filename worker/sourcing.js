@@ -465,8 +465,8 @@ Rules:
 - Only add a flag the reply text actually supports ("photos not offered" only if they refuse or never could; "escrow only" only if they insist on escrow; 可以拍照 = photos offered).
 - risk 0-100 = counterfeit/deal risk from the text (0 = franchised-like clean offer, 100 = obvious scam).
 - Never invent numbers. If unclear, leave null/empty.`;
-async function extractReply(env, rfq, body, subject, fromAddr, files) {
-  const user = `OUR RFQ ${rfq ? rfq.code : '(unknown)'}: MPN ${rfq?.mpn || '?'}${rfq?.mfr ? ' (' + rfq.mfr + ')' : ''}, qty ${rfq?.qty || '?'}${rfq?.target ? ', our target $' + rfq.target : ''}.
+async function extractReply(env, rfq, body, subject, fromAddr, files, note = '') {
+  const user = `${note ? note + '\n' : ''}OUR RFQ ${rfq ? rfq.code : '(unknown)'}: MPN ${rfq?.mpn || '?'}${rfq?.mfr ? ' (' + rfq.mfr + ')' : ''}, qty ${rfq?.qty || '?'}${rfq?.target ? ', our target $' + rfq.target : ''}.
 FROM: ${fromAddr}
 SUBJECT: ${subject}
 ATTACHMENTS: ${files.length ? files.map(f => f.name).join(', ') : 'none'}
@@ -488,14 +488,30 @@ export async function syncReplies(env, opts = {}) {
   await ensureSchema(env);
   const tok = await hubGmailToken(env);
   const days = opts.days || 21;
+  // Open RFQs: their codes are searched explicitly (Gmail's subject:"IT-S" misses "回复：[IT-S1002]"),
+  // and their MPNs pull in offers that never carried our code (IC Source RFQ responses, cortracker quotes,
+  // WTB replies, replies to a rep's direct email).
+  const open = (await env.DB.prepare(`SELECT id, code, mpn, created_at FROM src_rfqs WHERE status IN ('sent','quoted') AND created_at >= ? ORDER BY id DESC LIMIT 40`)
+    .bind(new Date(Date.now() - days * 864e5).toISOString()).all()).results || [];
+  const codeTerms = open.map(r => `"IT-${r.code}"`).join(' OR ');
   // opts.q: test-only override (server-to-server key only, see router) — e.g. a reply we sent ourselves
-  const q = opts.q || `(deliveredto:${SOURCING_ADDR} OR to:${SOURCING_ADDR} OR subject:"IT-S") newer_than:${days}d -from:intransittech.com`;
+  const q = opts.q || `(deliveredto:${SOURCING_ADDR} OR to:${SOURCING_ADDR} OR subject:"IT-S"${codeTerms ? ' OR ' + codeTerms : ''}) newer_than:${days}d -from:intransittech.com`;
   const ids = [];
+  const hint = new Map();          // gmail id → rfq found by MPN search (used only when the mail has no code)
   let pageToken = '';
   for (let p = 0; p < 5; p++) {
     const r = await gmail(tok, 'messages?maxResults=100&q=' + encodeURIComponent(q) + (pageToken ? '&pageToken=' + pageToken : ''));
     for (const m of r.messages || []) ids.push(m.id);
     if (!r.nextPageToken) break; pageToken = r.nextPageToken;
+  }
+  if (!opts.q) {
+    for (const r of open) {
+      if (!r.mpn || r.mpn.length < 5) continue;
+      const since = Math.max(1, Math.ceil((Date.now() - Date.parse(r.created_at)) / 864e5) + 3);
+      const mq = `"${r.mpn.replace(/"/g, '')}" newer_than:${Math.min(since, days)}d -from:intransittech.com -subject:"Request for Quote from your Website" -subject:"IT-S"`;
+      const res = await gmail(tok, 'messages?maxResults=60&q=' + encodeURIComponent(mq)).catch(() => ({}));
+      for (const m of res.messages || []) { if (!hint.has(m.id)) hint.set(m.id, r.id); if (!ids.includes(m.id)) ids.push(m.id); }
+    }
   }
   const done = new Set();
   for (let i = 0; i < ids.length; i += 90) {
@@ -508,21 +524,41 @@ export async function syncReplies(env, opts = {}) {
   for (const gid of todo) {
     try {
       const m = await gmail(tok, 'messages/' + gid + '?format=full');
-      const from = hdr(m, 'From'), subject = hdr(m, 'Subject');
-      const fromAddr = ((from.match(/<([^>]+)>/) || [])[1] || from).trim().toLowerCase();
+      let from = hdr(m, 'From');
+      const subject = hdr(m, 'Subject');
+      const addrOf = s => ((s.match(/<([^>]+)>/) || [])[1] || s).trim().toLowerCase();
+      // portal mail (IC Source autosend, cortracker noreply …): the seller is in Reply-To
+      const robot = /(^|[<\s"])(no-?reply|do-?not-?reply|autosend|notifications?|mailer)[^@]*@/i.test(from);
+      if (robot && hdr(m, 'Reply-To')) {
+        const ics = subject.match(/RFQ response on \S+ from (.+)$/i);
+        from = (ics ? '"' + ics[1].trim() + '" ' : '') + '<' + addrOf(hdr(m, 'Reply-To').split(',')[0]) + '>';
+      }
+      const fromAddr = addrOf(from);
       const received = new Date(+m.internalDate || Date.now()).toISOString();
-      const rid = codeFromMsg(m);
+      const coded = codeFromMsg(m);
+      const rid = coded || hint.get(gid) || null;
       const rfq = rid ? await env.DB.prepare('SELECT * FROM src_rfqs WHERE id = ?').bind(rid).first() : null;
       const parts = walkParts(m.payload, { plain: [], html: [], files: [] });
-      const full = parts.plain.join('\n') || htmlToText(parts.html.join('\n'));
-      const body = newestPart(full) || clip(full, 4000);
+      const plain = parts.plain.join('\n');
+      // some portals (cortracker…) send a one-line "use an HTML mail reader" text part — read the HTML instead
+      const full = (plain.trim().length > 200 && !/sent in the HTML format|HTML compatible/i.test(plain)) || !parts.html.length ? plain : htmlToText(parts.html.join('\n'));
+      const newest = newestPart(full);
+      // "please see quote / see attached": the offer sits in the quoted part, so give the AI that too
+      const body = robot ? clip(full, 6000) : newest.length > 300 ? newest : clip(newest + '\n--- earlier in this email ---\n' + full, 5000);
       const vk = vendorKeyOf(fromAddr);
       if (!rfq) {
         await env.DB.prepare('INSERT OR REPLACE INTO src_inbox (gmail_id, rfq_id, vendor_key, from_addr, subject, received_at, kind, processed_at, error) VALUES (?,?,?,?,?,?,?,?,?)')
           .bind(gid, null, vk, fromAddr, clip(subject, 200), received, 'unmatched', nowIso(), rid ? 'rfq ' + rid + ' not found' : 'no code').run();
         continue;
       }
-      const x = await extractReply(env, rfq, body, subject, fromAddr, parts.files);
+      const x = await extractReply(env, rfq, body, subject, fromAddr, parts.files,
+        coded ? '' : 'NOTE: this email was found by searching the MPN, it does not carry our RFQ code. If it is marketing, a newsletter, a buyer asking US for parts, or not about this MPN, return kind "other". IC Source "RFQ response" emails and portal quotes ARE seller offers.');
+      // found by MPN only (no code): keep it only when it is really a seller answering about this part
+      if (!coded && !['quote', 'no_stock', 'declined', 'question'].includes(x.kind)) {
+        await env.DB.prepare('INSERT OR REPLACE INTO src_inbox (gmail_id, rfq_id, vendor_key, from_addr, subject, received_at, kind, processed_at, error) VALUES (?,?,?,?,?,?,?,?,?)')
+          .bind(gid, rfq.id, vk, fromAddr, clip(subject, 200), received, 'ignored', nowIso(), 'mpn match, not an offer: ' + (x.kind || '?')).run();
+        continue;
+      }
       // match to the send: same vendor key first, then the same thread
       let send = await env.DB.prepare('SELECT * FROM src_sends WHERE rfq_id = ? AND vendor_key = ? ORDER BY id LIMIT 1').bind(rfq.id, vk).first();
       if (!send && m.threadId) send = await env.DB.prepare('SELECT * FROM src_sends WHERE rfq_id = ? AND thread_id = ? LIMIT 1').bind(rfq.id, m.threadId).first();

@@ -25156,6 +25156,8 @@ function visibleSellers(S){
     if (f.src === 'ICS' && s.srcs.indexOf('ICS') < 0) return false;
     if (f.src === 'both' && !(s.srcs.indexOf('NC') >= 0 && s.srcs.indexOf('ICS') >= 0)) return false;
     if (f.withEmail && !(s.emails && s.emails.length)) return false;
+    if (f.sent === 'no' && s.already_sent) return false;
+    if (f.sent === 'yes' && !s.already_sent) return false;
     if (q && (s.supplier + ' ' + s.listings.map(function(l){ return l.part; }).join(' ') + ' ' + (s.ctr || '')).toLowerCase().indexOf(q) < 0) return false;
     return true;
   });
@@ -25195,7 +25197,7 @@ function viewSellers(d){
     var ordered = all.filter(function(x){ return em.indexOf(x) >= 0; }).concat(all.filter(function(x){ return em.indexOf(x) < 0; }));
     var shown = ordered.slice(0, Math.max(3, all.filter(function(x){ return em.indexOf(x) >= 0; }).length)), rest = ordered.slice(shown.length);
     var reach = all.length ? shown.map(emBox).join('') + (rest.length ? '<details' + (SRC.openEm && SRC.openEm[s.key] ? ' open' : '') + ' data-src-emd="' + esc(s.key) + '"><summary style="font-size:10px;color:var(--blue-b);cursor:pointer">+' + rest.length + ' more contact' + (rest.length > 1 ? 's' : '') + '</summary>' + rest.map(emBox).join('') + '</details>' : '') :
-      '<span style="font-size:10px;color:var(--text-3)">' + ((s.sid && !s.profile) || s.cid ? 'contact not loaded — tap Load more contacts' : 'no email on file') + '</span>' +
+      '<span style="font-size:10px;color:var(--text-3)">' + ((s.sid && !s.profile) || (s.cid && !s.icsTried) ? (SRC.contactRun ? 'looking up contact…' : 'contact not loaded') : 'no email listed on NC or ICS — add one') + '</span>' +
       '<input data-src-addem="' + esc(s.key) + '" placeholder="add email…" style="display:block;margin-top:3px;background:var(--s0);color:var(--text);border:1px solid var(--border-hi);font-size:10.5px;padding:2px 4px;width:170px">';
     var lines = s.listings.filter(function(l){ return !f.exact || l.exact; }).map(function(l){
       return '<div style="display:flex;gap:8px;align-items:baseline;font-size:11px;line-height:1.5;white-space:nowrap">' +
@@ -25220,10 +25222,14 @@ function viewSellers(d){
     pill('Exact + variants', !f.exact, 'data-src="fltExact" data-v="0"') + pill('Exact only', f.exact, 'data-src="fltExact" data-v="1"') + '<span style="width:8px"></span>' +
     ['all','NC','ICS','both'].map(function(x){ return pill(x === 'all' ? 'All sources' : x === 'both' ? 'On NC + ICS' : x + ' only', (f.src || 'all') === x, 'data-src="fltSrc" data-k="' + x + '"'); }).join('') + '<span style="width:8px"></span>' +
     pill('Has email', f.withEmail, 'data-src="fltEmail"') +
+    pill('Not emailed yet', f.sent === 'no', 'data-src="fltSent" data-k="no"') + pill('Emailed', f.sent === 'yes', 'data-src="fltSent" data-k="yes"') +
     '<input id="src-sq" value="' + esc(f.q || '') + '" placeholder="Filter seller / MPN / country…" style="' + INP + ';max-width:220px;padding:4px 8px;font-size:11.5px"></div>';
-  var actions = btn('Select top 10', 'data-src="selTop"') + btn('Select all shown with email', 'data-src="selShown"') + btn('Clear', 'data-src="selNone"') + (S.profiles_pending ? btn(SRC.busy.more ? 'Loading…' : 'Load ' + Math.min(12, S.profiles_pending) + ' more contacts', 'data-src="moreContacts"') : '') + find;
+  var actions = btn('Select top 10', 'data-src="selTop"') + btn('Select all shown with email', 'data-src="selShown"') + btn('Clear', 'data-src="selNone"') + (SRC.contactRun ? '' : S.profiles_pending ? btn('Find ' + S.profiles_pending + ' missing emails', 'data-src="moreContacts"') : '') + find;
+  var cr = SRC.contactRun;
+  var contactBar = cr ? '<div style="display:flex;gap:10px;align-items:center;margin:4px 0 10px;font-family:var(--mono);font-size:11px;color:var(--text)">🔎 Finding contacts… ' + cr.done + ' / ' + cr.total + ' checked · ' + cr.found + ' emails found' +
+    '<div style="flex:1;max-width:260px;height:6px;background:var(--s3);border-radius:3px"><div style="height:6px;width:' + (cr.total ? Math.round(cr.done * 100 / cr.total) : 0) + '%;background:var(--green);border-radius:3px"></div></div>' + btn('Stop', 'data-src="stopContacts"', 'danger') + '</div>' : '';
   return frHtml + card(h3('Brokers · ' + vis.length + ' shown of ' + (S.sellers.length - fr.length), actions) +
-      '<div style="font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-bottom:8px">' + srcLine('netCOMPONENTS', src.nc) + ' · ' + srcLine('IC Source', src.ics) + ' · ' + srcLine('FindChips', src.fc) + ' listings · ' + fmtN(m.both_platforms) + ' sellers on both platforms · ' + fmtN(m.total_qty) + ' pcs exact (' + fmtN(m.total_qty_all) + ' incl. variants)' + (m.low_price ? ' · listed $' + m.low_price + '–' + m.median_price + ' median' : '') + ' · searched ' + ago(S.fetched_at) + '</div>' + filters +
+      '<div style="font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-bottom:8px">' + srcLine('netCOMPONENTS', src.nc) + ' · ' + srcLine('IC Source', src.ics) + ' · ' + srcLine('FindChips', src.fc) + ' listings · ' + fmtN(m.both_platforms) + ' sellers on both platforms · ' + fmtN(m.total_qty) + ' pcs exact (' + fmtN(m.total_qty_all) + ' incl. variants)' + (m.low_price ? ' · listed $' + m.low_price + '–' + m.median_price + ' median' : '') + ' · searched ' + ago(S.fetched_at) + '</div>' + contactBar + filters +
       '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left">' +
         '<th></th>' + th('SCORE', 'score') + th('SELLER · SEND TO', 'seller') + '<th style="padding:4px 6px;white-space:nowrap"><span data-src="sort" data-k="mpn" style="cursor:pointer;' + (f.sort === 'mpn' ? 'color:var(--gold)' : '') + '">MPN' + (f.sort === 'mpn' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span> · QTY · <span data-src="sort" data-k="dc" style="cursor:pointer;' + (f.sort === 'dc' ? 'color:var(--gold)' : '') + '">DC' + (f.sort === 'dc' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span> · <span data-src="sort" data-k="age" style="cursor:pointer;' + (f.sort === 'age' ? 'color:var(--gold)' : '') + '">UPLOADED' + (f.sort === 'age' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span> · <span data-src="sort" data-k="src" style="cursor:pointer;' + (f.sort === 'src' ? 'color:var(--gold)' : '') + '">SOURCE' + (f.sort === 'src' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span></th>' +
         th('TOTAL QTY', 'qty', true) + '<th style="padding:4px 6px">WHY</th></tr>' + rows + '</table></div>' +
@@ -25306,6 +25312,16 @@ async function findSellers(cap){
     var se = S.sources || {}; ['nc','ics','fc'].forEach(function(k){ if (se[k] && se[k].error) toast((k === 'nc' ? 'netCOMPONENTS' : k === 'ics' ? 'IC Source' : 'FindChips') + ': ' + se[k].error, 'error'); });
   } catch(e) { toast('Seller search: ' + e.message, 'error'); }
   SRC.busy.sellers = false; rerender();
+  // then find every missing email automatically (cached vendors cost nothing; new ones are looked up once, ever)
+  if (SRC.sellers && SRC.sellers.profiles_pending) {
+    await loadAllContacts();
+    // if the default picks were short of emails, top them up from the newly found contacts (never overrides a manual choice once sending)
+    if (SRC.sellers && !SRC.sending && Object.keys(SRC.sellerSel).length < 10) {
+      var n = Object.keys(SRC.sellerSel).length;
+      visibleSellers(SRC.sellers).forEach(function(s){ if (n < 10 && !SRC.sellerSel[s.key] && !s.blacklisted && !s.already_sent && emailsFor(s).length) { SRC.sellerSel[s.key] = true; n++; } });
+      rerender();
+    }
+  }
 }
 async function sendRfqs(){
   var d = SRC.cur, r = d.rfq, S = SRC.sellers;
@@ -25345,7 +25361,36 @@ async function sendRfqs(){
   await findSellersQuietMark();
   rerender();
 }
-async function findSellersQuietMark(){
+async // Load every missing contact in batches, shown sellers first (Dec 8, John: "so many have no email — we need to find them").
+// netCOMPONENTS profile first (one light request per seller); IC Source "Send Email" form when NC has none or the seller is ICS-only
+// (one IC Source search per batch). Every address is cached server-side, so each vendor is a one-time lookup.
+async function loadAllContacts(){
+  if (SRC.contactRun || !SRC.sellers || !SRC.cur) return;
+  var run = SRC.contactRun = { stop:false, done:0, found:0, tried:{} };
+  var missing = function(){ return visibleSellers(SRC.sellers).concat(SRC.sellers.sellers).filter(function(s, i, arr){ return arr.indexOf(s) === i && !s.franchise && !(s.emails && s.emails.length) && (s.sid || s.cid) && !run.tried[s.key]; }); };
+  run.total = missing().length; rerender();
+  var addMail = function(s, list){ s.emails = (list || []).concat((s.emails || []).filter(function(x){ return (list || []).indexOf(x) < 0; })); if (!s.email) s.email = s.emails.find(function(e){ return /^sales\d*@/.test(e); }) || s.emails[0] || null; };
+  try {
+    for (var round = 0; round < 40 && !run.stop; round++) {
+      var pool = missing(); if (!pool.length) break;
+      var ncBatch = pool.filter(function(s){ return s.sid && !s.profile; }).slice(0, 20);
+      var icBatch = pool.filter(function(s){ return s.cid && (!s.sid || s.profile); }).slice(0, 15);
+      if (!ncBatch.length && !icBatch.length) break;
+      var cj = await api('/contacts?cap=20&ids=' + ncBatch.map(function(s){ return s.sid; }).join(',') + '&cids=' + icBatch.map(function(s){ return s.cid; }).join(',') + '&mpn=' + encodeURIComponent(SRC.cur.rfq.mpn));
+      ncBatch.forEach(function(s){ var c = cj.contacts[s.sid]; if (c) { s.profile = c; if (c.emails.length) { addMail(s, c.emails); run.found++; } } else s.profile = s.profile || { emails:[] }; if (!s.cid) run.tried[s.key] = 1; run.done++; });
+      icBatch.forEach(function(s){ var ic = cj.ics && cj.ics[s.cid]; if (ic && ic.length) { addMail(s, ic); run.found++; } s.icsTried = 1; run.tried[s.key] = 1; run.done++; });
+      if (cj.ics_error) toast('IC Source contacts: ' + cj.ics_error, 'error');
+      SRC.sellers.profiles_pending = missing().length;
+      rerender();
+    }
+  } catch(e) { toast('Contacts: ' + e.message, 'error'); }
+  var left = SRC.sellers.sellers.filter(function(s){ return !s.franchise && !(s.emails && s.emails.length); }).length;
+  SRC.sellers.profiles_pending = missing().length;
+  SRC.contactRun = null;
+  toast('Contacts: found ' + run.found + (left ? ' · ' + left + ' sellers list no email anywhere — add by hand if needed' : ''), 'success');
+  rerender();
+}
+function findSellersQuietMark(){
   // mark sellers we just emailed without another netCOMPONENTS search
   if (!SRC.sellers || !SRC.cur) return;
   var sent = {}; SRC.cur.sends.forEach(function(s){ sent[s.vendor_key] = true; });
@@ -25458,26 +25503,9 @@ function ensureClick(){
         await openRfq(cr.rfq.id); findSellers();
       }
       else if (a === 'sellers') findSellers();
-      else if (a === 'moreContacts') {
-        // contacts only: no new netCOMPONENTS / IC Source search (IC Source searches count against the plan)
-        readCompose(); SRC.busy.more = true; rerender();
-        // shown sellers first: NC profiles for netCOMPONENTS ids, IC Source "Send Email" lookups for IC Source-only ones
-        var pool = visibleSellers(SRC.sellers).concat(SRC.sellers.sellers).filter(function(s, i, arr){ return arr.indexOf(s) === i && !s.franchise && !(s.emails && s.emails.length); });
-        var need = pool.filter(function(s){ return s.sid && !s.profile; }).map(function(s){ return s.sid; }).slice(0, 12);
-        var needC = pool.filter(function(s){ return s.cid && (!s.sid || s.profile); }).map(function(s){ return s.cid; }).slice(0, 10);
-        try {
-          var cj = await api('/contacts?cap=12&ids=' + need.join(',') + '&cids=' + needC.join(',') + '&mpn=' + encodeURIComponent(SRC.cur.rfq.mpn));
-          var addMail = function(s, list){ s.emails = (list || []).concat((s.emails || []).filter(function(x){ return (list || []).indexOf(x) < 0; })); if (!s.email) s.email = s.emails.find(function(e){ return /^sales\d*@/.test(e); }) || s.emails[0] || null; };
-          var got = 0;
-          SRC.sellers.sellers.forEach(function(s){
-            var c = s.sid && cj.contacts[s.sid]; if (c) { s.profile = c; addMail(s, c.emails); if (c.emails.length) got++; }
-            var ic = s.cid && cj.ics && cj.ics[s.cid]; if (ic && ic.length) { addMail(s, ic); got++; }
-          });
-          if (cj.ics_error) toast('IC Source contacts: ' + cj.ics_error, 'error');
-          SRC.sellers.profiles_pending = SRC.sellers.sellers.filter(function(s){ return !s.franchise && !(s.emails && s.emails.length) && (s.sid || s.cid); }).length;
-          toast('Loaded ' + got + ' contact' + (got === 1 ? '' : 's'), got ? 'success' : '');
-        } finally { SRC.busy.more = false; rerender(); }
-      }
+      else if (a === 'moreContacts') { readCompose(); loadAllContacts(); }
+      else if (a === 'fltSent') { readCompose(); SRC.flt.sent = SRC.flt.sent === k ? null : k; rerender(); }
+      else if (a === 'stopContacts') { if (SRC.contactRun) SRC.contactRun.stop = true; }
       else if (a === 'selTop') { readCompose(); SRC.sellerSel = {}; var n = 0; visibleSellers(SRC.sellers).forEach(function(s){ if (n < 10 && !s.blacklisted && !s.already_sent && emailsFor(s).length) { SRC.sellerSel[s.key] = true; n++; } }); rerender(); }
       else if (a === 'selShown') { readCompose(); visibleSellers(SRC.sellers).forEach(function(s){ if (!s.blacklisted && !s.already_sent && emailsFor(s).length) SRC.sellerSel[s.key] = true; }); rerender(); }
       else if (a === 'sort') { readCompose(); var f = SRC.flt; if (f.sort === k) f.dir = -(f.dir || (k === 'seller' || k === 'mpn' ? 1 : -1)); else { f.sort = k; f.dir = (k === 'seller' || k === 'mpn') ? 1 : -1; } rerender(); }

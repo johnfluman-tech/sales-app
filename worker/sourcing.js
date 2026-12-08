@@ -710,7 +710,7 @@ export async function handleSourcing(request, env, session, url, json) {
       // IC Source vendors: the "Send Email" form per company (1 IC Source search + 2 light requests per vendor; cached afterwards)
       const cids = (url.searchParams.get('cids') || '').split(',').map(x => +x).filter(Boolean).slice(0, 40);
       const mpnQ = url.searchParams.get('mpn') || '';
-      const icsOut = cids.length && mpnQ ? await radar(env, `/api/src/ics-emails?mpn=${encodeURIComponent(mpnQ)}&max=10&cids=${cids.join(',')}`).catch(e => ({ emails: {}, error: String(e.message || e) })) : { emails: {} };
+      const icsOut = cids.length && mpnQ ? await radar(env, `/api/src/ics-emails?mpn=${encodeURIComponent(mpnQ)}&max=15&cids=${cids.join(',')}`).catch(e => ({ emails: {}, error: String(e.message || e) })) : { emails: {} };
       return json({ contacts: out, ics: icsOut.emails || {}, ics_error: icsOut.error || null, pending: (pr.pending || []).length });
     }
     if (p === '/sync' && m === 'POST') { const b = await body(); return json(await syncReplies(env, { days: +b.days || 21, max: Math.min(40, +b.max || 25), q: by === 'automation@intransittech.com' && b.q ? String(b.q) : null })); }

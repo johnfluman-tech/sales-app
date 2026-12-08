@@ -255,6 +255,10 @@ async function sellers(env, mpn, need, rfqId, profilesCap) {
   const noProf = list.filter(s => !(s.sid && P[s.sid] && !P[s.sid].error));
   const known = noProf.length ? await viaBinding(env.RADAR, RADAR + '/api/src/known-emails', { method: 'POST', headers: { Authorization: 'Bearer ' + env.HUB_SECRET, 'Content-Type': 'application/json', 'User-Agent': 'intransit-worker-sourcing' },
     body: JSON.stringify({ names: noProf.map(s => s.supplier).slice(0, 80) }) }).then(r => r.json()).catch(() => ({})) : {};
+  // IC Source "Send Email" addresses already looked up (cached, no IC Source page loads here — the UI's Load-more fetches new ones)
+  const icsCids = list.filter(s => s.cid).map(s => s.cid);
+  const icsMail = icsCids.length ? await radar(env, `/api/src/ics-emails?mpn=${q}&max=0&cids=${icsCids.slice(0, 120).join(',')}`).catch(() => ({ emails: {} })) : { emails: {} };
+  for (const s of list) if (s.cid && (icsMail.emails || {})[s.cid]) known[s.supplier] = [...new Set([...(known[s.supplier] || []), ...icsMail.emails[s.cid]])];
   const keyBySid = {}, vByName = {};
   const sids = list.map(x => x.sid).filter(Boolean);
   for (let i = 0; i < sids.length; i += 90) {
@@ -298,7 +302,7 @@ async function sellers(env, mpn, need, rfqId, profilesCap) {
     sources: { nc: { rows: (nc.rows || []).length, kept: L.filter(l => l.src === 'NC').length, error: nc.error || null, note: nc.note || null },
                ics: { rows: (ics.rows || []).length, kept: L.filter(l => l.src === 'ICS').length, error: ics.error || null, note: ics.note || null },
                fc: { rows: (fr.rows || []).length, kept: L.filter(l => l.src === 'FC').length, error: fr.error || null, note: fr.note || null } },
-    listings: L.length, profiles_pending: list.filter(x => x.sid && !x.profile && !x.franchise).length,
+    listings: L.length, profiles_pending: list.filter(x => !x.franchise && !(x.emails && x.emails.length) && (x.sid || x.cid)).length,
     market: summarizeMarket(list.filter(s => !s.franchise), fran),
   };
 }
@@ -703,7 +707,11 @@ export async function handleSourcing(request, env, session, url, json) {
       const out = {};
       for (const [sid, x] of Object.entries(pr.suppliers || {})) if (!x.error) out[sid] = { emails: x.emails || [], certs: x.certs || [], countries: x.countries || [],
         min_order: (x.offices || []).map(o => o.min_order).find(Boolean) || null, pay_terms: (x.offices || []).map(o => o.pay_terms).filter(Boolean)[0] || '', sales: (x.offices || []).flatMap(o => o.sales).slice(0, 8) };
-      return json({ contacts: out, pending: (pr.pending || []).length });
+      // IC Source vendors: the "Send Email" form per company (1 IC Source search + 2 light requests per vendor; cached afterwards)
+      const cids = (url.searchParams.get('cids') || '').split(',').map(x => +x).filter(Boolean).slice(0, 40);
+      const mpnQ = url.searchParams.get('mpn') || '';
+      const icsOut = cids.length && mpnQ ? await radar(env, `/api/src/ics-emails?mpn=${encodeURIComponent(mpnQ)}&max=10&cids=${cids.join(',')}`).catch(e => ({ emails: {}, error: String(e.message || e) })) : { emails: {} };
+      return json({ contacts: out, ics: icsOut.emails || {}, ics_error: icsOut.error || null, pending: (pr.pending || []).length });
     }
     if (p === '/sync' && m === 'POST') { const b = await body(); return json(await syncReplies(env, { days: +b.days || 21, max: Math.min(40, +b.max || 25), q: by === 'automation@intransittech.com' && b.q ? String(b.q) : null })); }
     if (p === '/vendors' && m === 'GET') return json(await listVendors(env, { tag: url.searchParams.get('tag'), search: url.searchParams.get('q') }));

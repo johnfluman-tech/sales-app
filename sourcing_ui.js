@@ -267,8 +267,26 @@ function sellerSortVal(s, k){
   if (k === 'dc') { var y = String(s.dc || '').match(/(\d{2,4})/); return y ? (y[1].length === 2 ? 2000 + +y[1] : +y[1].slice(0, 4)) : 0; }
   if (k === 'age') { var a = s.listings.map(function(l){ return l.age; }).filter(function(x){ return x != null; }); return a.length ? -Math.min.apply(null, a) : -9999; }
   if (k === 'src') return s.srcs.length * 10 + (s.srcs.indexOf('NC') >= 0 ? 1 : 0);
+  if (k === 'country') return countryOf(s) || 'ZZZ';
+  if (k === 'stock') return (s.listings.some(function(l){ return l.section === 'instock'; }) ? 1 : 0) * 1e9 + (SRC.flt.exact ? s.qty : s.qty_all);
+  if (k === 'sqrs') return s.sqrs || 0;
+  if (k === 'vage') { var y = vendorSince(s); return y ? new Date().getFullYear() - y : -1; }
   return 0;
 }
+// "CA, United States" / "US" / "Hong Kong" → one short country label, so NC and IC Source rows sort together
+var CTRY = { 'united states':'US', 'usa':'US', 'china':'CN', 'hong kong':'HK', 'taiwan':'TW', 'united kingdom':'GB', 'uk':'GB', 'england':'GB', 'germany':'DE', 'singapore':'SG',
+  'japan':'JP', 'korea':'KR', 'south korea':'KR', 'israel':'IL', 'italy':'IT', 'spain':'ES', 'france':'FR', 'netherlands':'NL', 'denmark':'DK', 'canada':'CA', 'mexico':'MX',
+  'india':'IN', 'sweden':'SE', 'switzerland':'CH', 'austria':'AT', 'belgium':'BE', 'poland':'PL', 'turkey':'TR', 'malaysia':'MY', 'thailand':'TH', 'vietnam':'VN', 'philippines':'PH', 'australia':'AU' };
+function countryOf(s){
+  var c = String(s.ctr || '').trim();
+  // "8 Sales Offices in 8 Countries/Regions" is not a country — fall back to an IC Source listing's location or the NC profile
+  if (!c || /\d|offices|regions/i.test(c)) { var ls = (s.listings || []).map(function(l){ return l.ctr; }).filter(function(x){ return x && !/\d|offices|regions/i.test(x); })[0]; c = ls || (s.profile && s.profile.countries && s.profile.countries[0]) || ''; }
+  var last = c.split(',').pop().trim(); var lk = last.toLowerCase();
+  if (CTRY[lk]) return CTRY[lk];
+  if (/^[A-Z]{2}$/.test(last)) return last === 'UK' ? 'GB' : last;
+  return last.slice(0, 14);
+}
+function vendorSince(s){ var a = [s.reg, s.profile && s.profile.established].filter(function(x){ return x && x > 1950; }); return a.length ? Math.min.apply(null, a) : null; }
 function visibleSellers(S){
   var f = SRC.flt, q = (f.q || '').toLowerCase();
   var list = S.sellers.filter(function(s){
@@ -278,12 +296,13 @@ function visibleSellers(S){
     if (f.src === 'ICS' && s.srcs.indexOf('ICS') < 0) return false;
     if (f.src === 'both' && !(s.srcs.indexOf('NC') >= 0 && s.srcs.indexOf('ICS') >= 0)) return false;
     if (f.withEmail && !(s.emails && s.emails.length)) return false;
+    if (f.instock && !s.listings.some(function(l){ return l.section === 'instock'; })) return false;
     if (f.sent === 'no' && s.already_sent) return false;
     if (f.sent === 'yes' && !s.already_sent) return false;
     if (q && (s.supplier + ' ' + s.listings.map(function(l){ return l.part; }).join(' ') + ' ' + (s.ctr || '')).toLowerCase().indexOf(q) < 0) return false;
     return true;
   });
-  var k = f.sort || 'score', dir = f.dir || (k === 'seller' || k === 'mpn' ? 1 : -1);
+  var k = f.sort || 'score', dir = f.dir || (k === 'seller' || k === 'mpn' || k === 'country' ? 1 : -1);
   list.sort(function(a, b){ var x = sellerSortVal(a, k), y = sellerSortVal(b, k); return (x < y ? -1 : x > y ? 1 : 0) * dir || b.score - a.score; });
   return list;
 }
@@ -334,7 +353,7 @@ function viewSellers(d){
       '<td style="padding:7px 6px"><input type="checkbox" data-src-sel="' + esc(s.key) + '"' + (sel[s.key] ? ' checked' : '') + (s.blacklisted ? ' disabled' : '') + '></td>' +
       '<td style="padding:7px 6px">' + scoreDot(s.score) + '</td>' +
       '<td style="padding:7px 6px;min-width:190px"><div style="color:var(--text);font-weight:600;font-size:12.5px;cursor:pointer" data-src="vendor" data-k="' + esc(s.vendor_key) + '">' + esc(s.supplier) + (st.tag === 'preferred' ? ' ★' : '') + (s.already_sent ? ' <span style="font-size:9.5px;color:var(--blue-b)">SENT</span>' : '') + '</div>' +
-        '<div style="font-size:10px;color:var(--text-3);margin-bottom:3px">' + esc(s.ctr || '') + (s.sqrs ? ' · ' + s.sqrs + '★' : '') + (s.profile && s.profile.certs && s.profile.certs.length ? ' · ' + esc(s.profile.certs.map(function(c){ return c.split(':')[0]; }).slice(0, 2).join(', ')) : '') + '</div>' + reach + '</td>' +
+        '<div style="font-size:10px;color:var(--text-3);margin-bottom:3px"><b style="color:var(--text-2)">' + esc(countryOf(s) || '—') + '</b>' + (s.sqrs ? ' · SQRS ' + s.sqrs + '★' : '') + (vendorSince(s) ? ' · since ' + vendorSince(s) : '') + (s.listings.some(function(l){ return l.section === 'instock'; }) ? ' · <span style="color:var(--green)">in stock</span>' : ' · available') + (s.profile && s.profile.certs && s.profile.certs.length ? ' · ' + esc(s.profile.certs.map(function(c){ return c.split(':')[0]; }).slice(0, 2).join(', ')) : '') + '</div>' + reach + '</td>' +
       '<td style="padding:7px 6px">' + lines + '</td>' +
       '<td style="padding:7px 6px;text-align:right;font-family:var(--mono);font-size:12px;color:' + (r.qty && s.qty >= r.qty ? 'var(--green)' : 'var(--text)') + '">' + fmtN(f.exact ? s.qty : s.qty_all) + (!f.exact && s.qty !== s.qty_all ? '<div style="font-size:9.5px;color:var(--text-3)">' + fmtN(s.qty) + ' exact</div>' : '') + '</td>' +
       '<td style="padding:7px 6px;font-size:10.5px;color:var(--text-2);min-width:260px">' + (s.why || []).map(function(w){ return chip(w, /⛔|⚠|👎|low|stale|old|new on|variant only/.test(w) ? 'var(--orange)' : /★|won|👍|preferred|replied|same lot|NC \+ ICS/.test(w) ? 'var(--green)' : null); }).join('') + '</td></tr>';
@@ -344,14 +363,20 @@ function viewSellers(d){
     pill('Exact + variants', !f.exact, 'data-src="fltExact" data-v="0"') + pill('Exact only', f.exact, 'data-src="fltExact" data-v="1"') + '<span style="width:8px"></span>' +
     ['all','NC','ICS','both'].map(function(x){ return pill(x === 'all' ? 'All sources' : x === 'both' ? 'On NC + ICS' : x + ' only', (f.src || 'all') === x, 'data-src="fltSrc" data-k="' + x + '"'); }).join('') + '<span style="width:8px"></span>' +
     pill('Has email', f.withEmail, 'data-src="fltEmail"') +
+    pill('In stock only', f.instock, 'data-src="fltStock"') +
     pill('Not emailed yet', f.sent === 'no', 'data-src="fltSent" data-k="no"') + pill('Emailed', f.sent === 'yes', 'data-src="fltSent" data-k="yes"') +
     '<input id="src-sq" value="' + esc(f.q || '') + '" placeholder="Filter seller / MPN / country…" style="' + INP + ';max-width:220px;padding:4px 8px;font-size:11.5px"></div>';
   var actions = btn('Select top 10', 'data-src="selTop"') + btn('Select all shown with email', 'data-src="selShown"') + btn('Clear', 'data-src="selNone"') + (SRC.contactRun ? '' : S.profiles_pending ? btn('Find ' + S.profiles_pending + ' missing emails', 'data-src="moreContacts"') : '') + find;
+  // Sort-by buttons (easier than column headers on a phone); tap the active one again to reverse
+  var SORTS = [['score','Best score'],['qty','Qty'],['mpn','MPN'],['country','Country'],['stock','In stock first'],['sqrs','SQRS rating'],['vage','Vendor age'],['dc','Date code'],['age','Newest upload'],['seller','Seller A–Z'],['src','Source']];
+  var curSort = f.sort || 'score', curDir = f.dir || (curSort === 'seller' || curSort === 'mpn' || curSort === 'country' ? 1 : -1);
+  var sortBar = '<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3)">SORT BY</span>' +
+    SORTS.map(function(x){ var on = curSort === x[0]; return '<button data-src="sort" data-k="' + x[0] + '" style="font-family:var(--mono);font-size:10px;padding:4px 9px;border-radius:var(--r2);cursor:pointer;border:1px solid ' + (on ? 'var(--blue-b)' : 'var(--border-hi)') + ';background:' + (on ? 'var(--blue-glow)' : 'transparent') + ';color:' + (on ? 'var(--text)' : 'var(--text-2)') + '">' + x[1] + (on ? (curDir > 0 ? ' ▲' : ' ▼') : '') + '</button>'; }).join('') + '</div>';
   var cr = SRC.contactRun;
   var contactBar = cr ? '<div style="display:flex;gap:10px;align-items:center;margin:4px 0 10px;font-family:var(--mono);font-size:11px;color:var(--text)">🔎 Finding contacts… ' + cr.done + ' / ' + cr.total + ' checked · ' + cr.found + ' emails found' +
     '<div style="flex:1;max-width:260px;height:6px;background:var(--s3);border-radius:3px"><div style="height:6px;width:' + (cr.total ? Math.round(cr.done * 100 / cr.total) : 0) + '%;background:var(--green);border-radius:3px"></div></div>' + btn('Stop', 'data-src="stopContacts"', 'danger') + '</div>' : '';
   return frHtml + card(h3('Brokers · ' + vis.length + ' shown of ' + (S.sellers.length - fr.length), actions) +
-      '<div style="font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-bottom:8px">' + srcLine('netCOMPONENTS', src.nc) + ' · ' + srcLine('IC Source', src.ics) + ' · ' + srcLine('FindChips', src.fc) + ' listings · ' + fmtN(m.both_platforms) + ' sellers on both platforms · ' + fmtN(m.total_qty) + ' pcs exact (' + fmtN(m.total_qty_all) + ' incl. variants)' + (m.low_price ? ' · listed $' + m.low_price + '–' + m.median_price + ' median' : '') + ' · searched ' + ago(S.fetched_at) + '</div>' + contactBar + filters +
+      '<div style="font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-bottom:8px">' + srcLine('netCOMPONENTS', src.nc) + ' · ' + srcLine('IC Source', src.ics) + ' · ' + srcLine('FindChips', src.fc) + ' listings · ' + fmtN(m.both_platforms) + ' sellers on both platforms · ' + fmtN(m.total_qty) + ' pcs exact (' + fmtN(m.total_qty_all) + ' incl. variants)' + (m.low_price ? ' · listed $' + m.low_price + '–' + m.median_price + ' median' : '') + ' · searched ' + ago(S.fetched_at) + '</div>' + contactBar + filters + sortBar +
       '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left">' +
         '<th></th>' + th('SCORE', 'score') + th('SELLER · SEND TO', 'seller') + '<th style="padding:4px 6px;white-space:nowrap"><span data-src="sort" data-k="mpn" style="cursor:pointer;' + (f.sort === 'mpn' ? 'color:var(--gold)' : '') + '">MPN' + (f.sort === 'mpn' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span> · QTY · <span data-src="sort" data-k="dc" style="cursor:pointer;' + (f.sort === 'dc' ? 'color:var(--gold)' : '') + '">DC' + (f.sort === 'dc' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span> · <span data-src="sort" data-k="age" style="cursor:pointer;' + (f.sort === 'age' ? 'color:var(--gold)' : '') + '">UPLOADED' + (f.sort === 'age' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span> · <span data-src="sort" data-k="src" style="cursor:pointer;' + (f.sort === 'src' ? 'color:var(--gold)' : '') + '">SOURCE' + (f.sort === 'src' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span></th>' +
         th('TOTAL QTY', 'qty', true) + '<th style="padding:4px 6px">WHY</th></tr>' + rows + '</table></div>' +
@@ -630,7 +655,8 @@ function ensureClick(){
       else if (a === 'stopContacts') { if (SRC.contactRun) SRC.contactRun.stop = true; }
       else if (a === 'selTop') { readCompose(); SRC.sellerSel = {}; var n = 0; visibleSellers(SRC.sellers).forEach(function(s){ if (n < 10 && !s.blacklisted && !s.already_sent && emailsFor(s).length) { SRC.sellerSel[s.key] = true; n++; } }); rerender(); }
       else if (a === 'selShown') { readCompose(); visibleSellers(SRC.sellers).forEach(function(s){ if (!s.blacklisted && !s.already_sent && emailsFor(s).length) SRC.sellerSel[s.key] = true; }); rerender(); }
-      else if (a === 'sort') { readCompose(); var f = SRC.flt; if (f.sort === k) f.dir = -(f.dir || (k === 'seller' || k === 'mpn' ? 1 : -1)); else { f.sort = k; f.dir = (k === 'seller' || k === 'mpn') ? 1 : -1; } rerender(); }
+      else if (a === 'sort') { readCompose(); var f = SRC.flt, asc = (k === 'seller' || k === 'mpn' || k === 'country'); if ((f.sort || 'score') === k) f.dir = -(f.dir || (asc ? 1 : -1)); else { f.sort = k; f.dir = asc ? 1 : -1; } rerender(); }
+      else if (a === 'fltStock') { readCompose(); SRC.flt.instock = !SRC.flt.instock; rerender(); }
       else if (a === 'fltExact') { readCompose(); SRC.flt.exact = b.dataset.v === '1'; rerender(); }
       else if (a === 'fltSrc') { readCompose(); SRC.flt.src = k; rerender(); }
       else if (a === 'fltEmail') { readCompose(); SRC.flt.withEmail = !SRC.flt.withEmail; rerender(); }

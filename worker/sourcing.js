@@ -705,7 +705,7 @@ export async function handleSourcing(request, env, session, url, json) {
       const ids = (url.searchParams.get('ids') || '').split(',').map(x => +x).filter(Boolean).slice(0, 60);
       const pr = ids.length ? await radar(env, `/api/src/suppliers?ids=${ids.join(',')}&cap=${Math.min(20, +url.searchParams.get('cap') || 12)}`) : { suppliers: {} };
       const out = {};
-      for (const [sid, x] of Object.entries(pr.suppliers || {})) if (!x.error) out[sid] = { emails: x.emails || [], certs: x.certs || [], countries: x.countries || [],
+      for (const [sid, x] of Object.entries(pr.suppliers || {})) if (!x.error) out[sid] = { emails: x.emails || [], certs: x.certs || [], countries: x.countries || [], established: x.established || null,
         min_order: (x.offices || []).map(o => o.min_order).find(Boolean) || null, pay_terms: (x.offices || []).map(o => o.pay_terms).filter(Boolean)[0] || '', sales: (x.offices || []).flatMap(o => o.sales).slice(0, 8) };
       // IC Source vendors: the "Send Email" form per company (1 IC Source search + 2 light requests per vendor; cached afterwards)
       const cids = (url.searchParams.get('cids') || '').split(',').map(x => +x).filter(Boolean).slice(0, 40);

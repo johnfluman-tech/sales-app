@@ -177,72 +177,138 @@ function scoreSeller(s, need, stats, prof) {
 }
 
 // ── /sourcing/sellers?mpn=&qty=&rfq= ──────────────────────────────────
+// Dec 8 2026 v2 (John): netCOMPONENTS + IC Source + franchise (FindChips) in ONE list, variants (-REEL, -R7 …) included with the
+// exact MPN each seller lists, the same lot listed on NC and ICS collapsed into one line (redundancy), several emails per seller.
+const CO_WORDS = /\b(limited|ltd|co|company|inc|incorporated|llc|l\.l\.c|corp|corporation|gmbh|srl|s\.r\.l|sl|s\.l|pte|plc|bv|b\.v|ag|sa|s\.a|kg|group|the|intl|international)\b/g;
+export function normCo(n) {
+  return String(n || '').toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/[.,&'"’]/g, ' ').replace(CO_WORDS, ' ').replace(/[^a-z0-9一-鿿]+/g, ' ').trim().replace(/\s+/g, ' ');
+}
+const ageDays = l => l.age_days != null ? l.age_days : (isFinite(Date.parse(l.uploaded)) ? Math.max(0, Math.round((Date.now() - Date.parse(l.uploaded)) / 864e5)) : null);
 async function sellers(env, mpn, need, rfqId, profilesCap) {
   if (!mpn) throw new Error('mpn required');
-  const live = await radar(env, '/api/src/sellers?mpn=' + encodeURIComponent(mpn));
-  const rows = (live.rows || []).filter(r => r.exact && r.sid);
-  // one entry per supplier: sum qty, keep the freshest line's details
-  const bySid = new Map();
-  for (const r of rows) {
-    const e = bySid.get(r.sid);
-    if (!e) { bySid.set(r.sid, { ...r, lines: 1 }); continue; }
-    e.lines++; e.qty += r.qty || 0;
-    if ((Date.parse(r.uploaded) || 0) > (Date.parse(e.uploaded) || 0)) Object.assign(e, { dc: r.dc || e.dc, uploaded: r.uploaded, desc: r.desc || e.desc });
-    if (r.section === 'instock') e.section = 'instock';
-    if (r.auth) e.auth = true;
-    if (r.price && (!e.price || r.price < e.price)) e.price = r.price;
-  }
-  let list = [...bySid.values()];
-  // profiles (emails, certs, terms): cached ones are free, radar fetches up to `cap` new ones per call
-  // fetch profiles for the sellers most likely to be picked first (pre-score without profile/history)
-  for (const s of list) s.ctr = String(s.ctr || '').replace(/<.*$/, '').trim();
-  const order = list.map(s => [s.sid, scoreSeller(s, need, null, null).score]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
-  const prof = await radar(env, `/api/src/suppliers?ids=${order.slice(0, 60).join(',')}&cap=${profilesCap}`).catch(e => ({ suppliers: {}, error: String(e.message || e) }));
-  const P = prof.suppliers || {};
-  // vendor keys: known sid → saved key, else the profile's first sales email domain
-  const known = {};
-  if (list.length) {
-    const ids = list.map(x => x.sid);
-    for (let i = 0; i < ids.length; i += 90) {
-      const part = ids.slice(i, i + 90);
-      const r = await env.DB.prepare(`SELECT vendor_key, sid FROM src_vendors WHERE sid IN (${part.map(() => '?').join(',')})`).bind(...part).all();
-      for (const x of r.results || []) known[x.sid] = x.vendor_key;
+  const want = mpnKey(mpn);
+  const q = encodeURIComponent(mpn);
+  const [nc, ics, fr] = await Promise.all([
+    radar(env, '/api/src/sellers?mpn=' + q).catch(e => ({ rows: [], error: String(e.message || e) })),
+    radar(env, '/api/src/ics-sellers?mpn=' + q).catch(e => ({ rows: [], error: String(e.message || e) })),
+    radar(env, '/api/src/franchise?mpn=' + q).catch(e => ({ rows: [], error: String(e.message || e) })),
+  ]);
+  // every listing whose part STARTS WITH the MPN (exact + packaging/suffix variants)
+  const rel = r => mpnKey(r.part).startsWith(want);
+  const L = [
+    ...(nc.rows || []).filter(rel).map(r => ({ src: 'NC', part: r.part, exact: mpnKey(r.part) === want, qty: r.qty || 0, dc: r.dc || '', mfr: r.mfr || '', ctr: String(r.ctr || '').replace(/<.*$/, '').trim(),
+      region: r.region, section: r.section, auth: !!r.auth, uploaded: r.uploaded, desc: r.desc || '', price: r.price, supplier: r.supplier, sid: r.sid, mrfq: r.mrfq, sqrs: r.sqrs, reg: r.reg })),
+    ...(ics.rows || []).filter(rel).map(r => ({ src: 'ICS', part: r.part, exact: mpnKey(r.part) === want, qty: r.qty || 0, dc: r.dc || '', mfr: r.mfr || '', ctr: r.ctr || '',
+      region: r.region, section: r.franchise ? 'franchise' : r.section, auth: !!r.franchise, uploaded: r.uploaded, age_days: r.age_days, price: r.price, supplier: String(r.supplier || '').replace(/\s*\(F\)\s*$/, ''), cid: r.cid })),
+    ...(fr.rows || []).filter(rel).filter(r => r.qty > 0 || r.authorized).map(r => ({ src: 'FC', part: r.part, exact: mpnKey(r.part) === want, qty: r.qty || 0, dc: '', mfr: r.mfr || '', ctr: '',
+      section: r.authorized ? 'franchise' : 'instock', auth: !!r.authorized, price: r.price, currency: r.currency, breaks: r.breaks, link: r.link, supplier: r.supplier })),
+  ];
+  // group by company (name normalized across platforms), collapse identical lots (same part + qty) listed on several platforms
+  const ent = x => String(x || '').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+  for (const l of L) l.supplier = ent(l.supplier);
+  const G = new Map();
+  for (const l of L) {
+    const k = normCo(l.supplier); if (!k) continue;
+    let s = G.get(k);
+    if (!s) G.set(k, s = { key: k, supplier: l.supplier, sids: new Set(), cids: new Set(), lots: new Map(), srcs: new Set(), franchise: false });
+    if (l.src === 'NC' && l.supplier.length >= s.supplier.length) s.supplier = l.supplier;   // NC names are the most complete
+    if (l.sid) s.sids.add(l.sid); if (l.cid) s.cids.add(l.cid);
+    s.srcs.add(l.src); if (l.section === 'franchise') s.franchise = true;
+    let lk = mpnKey(l.part) + '|' + l.qty;
+    if (!s.lots.has(lk) && l.qty > 0) {
+      for (const [k2, o] of s.lots) if (mpnKey(o.part) === mpnKey(l.part) && !o.srcs.includes(l.src) && o.qty > 0 && Math.abs(o.qty - l.qty) / Math.max(o.qty, l.qty) <= 0.12) {
+        lk = k2; o.qty_alt = Math.min(o.qty, l.qty); o.qty = Math.max(o.qty, l.qty); l.qty = o.qty; break;
+      }
+    }
+    const cur = s.lots.get(lk);
+    if (!cur) s.lots.set(lk, { ...l, srcs: [l.src] });
+    else {
+      if (!cur.srcs.includes(l.src)) cur.srcs.push(l.src);
+      for (const f of ['dc', 'mfr', 'ctr', 'desc', 'price']) if (!cur[f] && l[f]) cur[f] = l[f];
+      if ((Date.parse(l.uploaded) || 0) > (Date.parse(cur.uploaded) || 0)) cur.uploaded = l.uploaded;
+      if (l.section === 'instock' && cur.section === 'brokered') cur.section = 'instock';
+      cur.dup = true;
     }
   }
+  let list = [...G.values()].map(s => {
+    const lots = [...s.lots.values()].sort((a, b) => (b.exact - a.exact) || b.qty - a.qty);
+    const exactLots = lots.filter(l => l.exact);
+    const best = exactLots[0] || lots[0];
+    const nl = lots.find(l => l.src === 'NC' || l.srcs.includes('NC'));
+    return {
+      key: s.key, supplier: s.supplier, sid: [...s.sids][0] || null, cid: [...s.cids][0] || null, srcs: [...s.srcs], franchise: s.franchise,
+      listings: lots.map(l => ({ part: l.part, exact: l.exact, qty: l.qty, qty_alt: l.qty_alt || null, dc: l.dc, mfr: l.mfr, srcs: l.srcs, section: l.section, uploaded: l.uploaded || null,
+        age: ageDays(l), ctr: l.ctr, region: l.region || null, price: l.price ?? null, currency: l.currency || null, link: l.link || null, desc: l.desc || '' })),
+      qty: exactLots.reduce((a, l) => a + l.qty, 0), qty_all: lots.reduce((a, l) => a + l.qty, 0),
+      variant_only: !exactLots.length, variants: [...new Set(lots.filter(l => !l.exact).map(l => l.part))],
+      part: best.part, dc: best.dc, section: best.section, auth: lots.some(l => l.auth), uploaded: best.uploaded, ctr: best.ctr || (nl && nl.ctr) || '',
+      price: lots.map(l => l.price).filter(x => x > 0).sort((a, b) => a - b)[0] || null, currency: best.currency || null, link: lots.find(l => l.link)?.link || null,
+      sqrs: (nl && nl.sqrs) || L.find(x => x.sid && s.sids.has(x.sid))?.sqrs || null, reg: L.find(x => x.sid && s.sids.has(x.sid))?.reg || null,
+      mrfq: L.some(x => x.sid && s.sids.has(x.sid) && x.mrfq), dup_lots: lots.filter(l => l.dup).length,
+    };
+  });
+  // NC profiles (emails, certs, terms) for the most promising sellers that have an NC id; cached ones are free
+  const order = list.filter(s => s.sid && !s.franchise).map(s => [s.sid, scoreSeller({ ...s, qty: s.qty || s.qty_all }, need, null, null).score]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  const prof = order.length ? await radar(env, `/api/src/suppliers?ids=${order.slice(0, 60).join(',')}&cap=${profilesCap}`).catch(e => ({ suppliers: {}, error: String(e.message || e) })) : { suppliers: {} };
+  const P = prof.suppliers || {};
+  // emails for sellers without an NC profile: IC Source want-to-buy posts + vendors we already know by name
+  const noProf = list.filter(s => !(s.sid && P[s.sid] && !P[s.sid].error));
+  const known = noProf.length ? await viaBinding(env.RADAR, RADAR + '/api/src/known-emails', { method: 'POST', headers: { Authorization: 'Bearer ' + env.HUB_SECRET, 'Content-Type': 'application/json', 'User-Agent': 'intransit-worker-sourcing' },
+    body: JSON.stringify({ names: noProf.map(s => s.supplier).slice(0, 80) }) }).then(r => r.json()).catch(() => ({})) : {};
+  const keyBySid = {}, vByName = {};
+  const sids = list.map(x => x.sid).filter(Boolean);
+  for (let i = 0; i < sids.length; i += 90) {
+    const part = sids.slice(i, i + 90);
+    const r = await env.DB.prepare(`SELECT vendor_key, sid FROM src_vendors WHERE sid IN (${part.map(() => '?').join(',')})`).bind(...part).all();
+    for (const x of r.results || []) keyBySid[x.sid] = x.vendor_key;
+  }
+  const vrows = (await env.DB.prepare('SELECT vendor_key, name, emails FROM src_vendors WHERE name IS NOT NULL').all()).results || [];
+  for (const v of vrows) vByName[normCo(v.name)] = v;
   for (const s of list) {
-    const p = P[s.sid] && !P[s.sid].error ? P[s.sid] : null;
+    const p = s.sid && P[s.sid] && !P[s.sid].error ? P[s.sid] : null;
     s.profile = p ? { emails: p.emails, certs: p.certs, countries: p.countries, established: p.established, min_order: (p.offices || []).map(o => o.min_order).find(Boolean) || null,
-      pay_terms: (p.offices || []).map(o => o.pay_terms).filter(Boolean)[0] || '', sales: (p.offices || []).flatMap(o => o.sales).slice(0, 6), website: (p.offices || [])[0]?.website || '' } : null;
-    s.vendor_key = known[s.sid] || (p && p.emails && p.emails[0] ? vendorKeyOf(p.emails[0]) : 'nc:' + s.sid);
-    // default recipient: the shared sales box if there is one ("sales@", "sales01@"), else the first salesperson
-    const em = (p && p.emails) || [];
+      pay_terms: (p.offices || []).map(o => o.pay_terms).filter(Boolean)[0] || '', sales: (p.offices || []).flatMap(o => o.sales).slice(0, 8), website: (p.offices || [])[0]?.website || '' } : null;
+    const kv = vByName[s.key];
+    const em = [...new Set([...((p && p.emails) || []), ...(known[s.supplier] || []), ...String(kv?.emails || '').split(',').map(x => x.trim().toLowerCase()).filter(x => x.includes('@'))])];
+    s.emails = em;
     s.email = em.find(e => /^sales\d*@/.test(e)) || em.find(e => /sales|rfq|quote/.test(e.split('@')[0])) || em[0] || null;
+    s.vendor_key = (s.sid && keyBySid[s.sid]) || kv?.vendor_key || (s.email ? vendorKeyOf(s.email) : (s.sid ? 'nc:' + s.sid : 'co:' + s.key));
   }
   const stats = await vendorStats(env, list.map(s => s.vendor_key));
   let sentTo = new Set();
   if (rfqId) { const r = await env.DB.prepare('SELECT vendor_key FROM src_sends WHERE rfq_id = ?').bind(rfqId).all(); sentTo = new Set((r.results || []).map(x => x.vendor_key)); }
   for (const s of list) {
-    const sc = scoreSeller(s, need, stats[s.vendor_key], s.profile);
-    s.score = sc.score; s.why = sc.why; s.stats = stats[s.vendor_key];
-    s.reachable = !!(s.profile && s.profile.emails && s.profile.emails.length) || s.mrfq;
+    const sc = scoreSeller({ ...s, qty: s.qty || s.qty_all }, need, stats[s.vendor_key], s.profile);
+    let score = sc.score; const why = sc.why;
+    if (s.variant_only) { score = Math.max(0, score - 6); why.unshift('variant only: ' + s.variants.slice(0, 2).join(', ')); }
+    else if (s.variants.length) why.push('+ ' + s.variants.slice(0, 2).join(', '));
+    if (s.srcs.includes('NC') && s.srcs.includes('ICS')) why.push(s.dup_lots ? 'same lot on NC + ICS' : 'on NC + ICS');
+    if (s.franchise) why.unshift('franchise / online');
+    s.score = score; s.why = why; s.stats = stats[s.vendor_key];
     s.already_sent = sentTo.has(s.vendor_key);
     s.blacklisted = stats[s.vendor_key]?.tag === 'blacklist';
   }
-  list.sort((a, b) => b.score - a.score || b.qty - a.qty);
-  // default selection: best 10 reachable, not blacklisted, not already sent on this RFQ
+  list.sort((a, b) => (a.franchise - b.franchise) || b.score - a.score || b.qty - a.qty);
+  // default selection: best 10 brokers we can email, not blacklisted, not already sent on this RFQ (franchise = buy online, never pre-picked)
   let picked = 0;
-  for (const s of list) { s.pick = !s.blacklisted && !s.already_sent && !!(s.profile && s.profile.emails && s.profile.emails.length) && picked < 10; if (s.pick) picked++; }
+  for (const s of list) { s.pick = !s.franchise && !s.blacklisted && !s.already_sent && !!s.email && picked < 10; if (s.pick) picked++; }
+  const fran = list.filter(s => s.franchise);
   return {
-    mpn, need, fetched_at: live.fetched_at, total_rows: (live.rows || []).length, exact_rows: rows.length, sellers: list,
-    profiles_pending: (prof.pending || []).length, note: live.note || null,
-    market: summarizeMarket(list),
+    mpn, need, fetched_at: nowIso(), sellers: list,
+    sources: { nc: { rows: (nc.rows || []).length, kept: L.filter(l => l.src === 'NC').length, error: nc.error || null, note: nc.note || null },
+               ics: { rows: (ics.rows || []).length, kept: L.filter(l => l.src === 'ICS').length, error: ics.error || null, note: ics.note || null },
+               fc: { rows: (fr.rows || []).length, kept: L.filter(l => l.src === 'FC').length, error: fr.error || null, note: fr.note || null } },
+    listings: L.length, profiles_pending: list.filter(x => x.sid && !x.profile && !x.franchise).length,
+    market: summarizeMarket(list.filter(s => !s.franchise), fran),
   };
 }
-function summarizeMarket(list) {
-  const qty = list.reduce((a, s) => a + (s.qty || 0), 0);
+function summarizeMarket(list, fran) {
   const prices = list.map(s => s.price).filter(Boolean).sort((a, b) => a - b);
-  return { sellers: list.length, total_qty: qty, instock_sellers: list.filter(s => s.section === 'instock').length,
-    auth_sellers: list.filter(s => s.auth).length, low_price: prices[0] || null, median_price: prices.length ? prices[Math.floor(prices.length / 2)] : null };
+  const fp = (fran || []).filter(s => s.price && (!s.currency || s.currency === 'USD')).map(s => s.price).sort((a, b) => a - b);
+  return { sellers: list.length, total_qty: list.reduce((a, s) => a + (s.qty || 0), 0), total_qty_all: list.reduce((a, s) => a + (s.qty_all || 0), 0),
+    instock_sellers: list.filter(s => s.section === 'instock').length, both_platforms: list.filter(s => s.srcs.includes('NC') && s.srcs.includes('ICS')).length,
+    franchise: (fran || []).length, franchise_stock: (fran || []).reduce((a, s) => a + (s.qty || 0), 0), franchise_low: fp[0] || null,
+    low_price: prices[0] || null, median_price: prices.length ? prices[Math.floor(prices.length / 2)] : null };
 }
 
 // ── RFQ CRUD ──────────────────────────────────────────────────────────
@@ -307,16 +373,18 @@ async function logSends(env, id, list, by) {
   if (!rfq) throw new Error('RFQ not found');
   const st = [];
   for (const s of (list || []).slice(0, 60)) {
-    const vk = s.vendor_key && !/^nc:/.test(s.vendor_key) ? s.vendor_key : vendorKeyOf(s.email) || s.vendor_key;
+    // several addresses for one seller go out as ONE email ("a@x.com, b@x.com"); the vendor is keyed on the first
+    const first = String(s.email || '').split(',')[0].trim();
+    const vk = s.vendor_key && !/^(nc|co):/.test(s.vendor_key) ? s.vendor_key : vendorKeyOf(first) || s.vendor_key;
     st.push(env.DB.prepare(`INSERT INTO src_sends (rfq_id, vendor_key, vendor_name, sid, email, channel, sent_by, sent_at, gmail_id, thread_id, status, listing)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id, vk, clip(s.vendor_name, 120), +s.sid || null, clip(String(s.email || '').toLowerCase(), 120), s.channel || 'gmail', by, nowIso(),
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id, vk, clip(s.vendor_name, 120), +s.sid || null, clip(String(s.email || '').toLowerCase(), 300), s.channel || 'gmail', by, nowIso(),
       s.gmail_id || null, s.thread_id || null, s.status || 'sent', clip(JSON.stringify(s.listing || {}), 600)));
     // remember the vendor (name, NC id, emails) so the next search maps the seller to its history
     st.push(env.DB.prepare(`INSERT INTO src_vendors (vendor_key, name, sid, emails, country, updated_at) VALUES (?,?,?,?,?,?)
         ON CONFLICT(vendor_key) DO UPDATE SET name = COALESCE(src_vendors.name, excluded.name), sid = COALESCE(src_vendors.sid, excluded.sid),
         emails = CASE WHEN instr(COALESCE(src_vendors.emails,''), excluded.emails) > 0 THEN src_vendors.emails ELSE trim(COALESCE(src_vendors.emails,'') || ',' || excluded.emails, ',') END,
         country = COALESCE(src_vendors.country, excluded.country), updated_at = excluded.updated_at`)
-      .bind(vk, clip(s.vendor_name, 120), +s.sid || null, clip(String(s.email || '').toLowerCase(), 120), clip(s.country, 40), nowIso()));
+      .bind(vk, clip(s.vendor_name, 120), +s.sid || null, clip(String(s.email || '').toLowerCase().replace(/\s+/g, ''), 300), clip(s.country, 40), nowIso()));
   }
   if (rfq.status === 'draft') st.push(env.DB.prepare("UPDATE src_rfqs SET status = 'sent', updated_at = ? WHERE id = ?").bind(nowIso(), id));
   for (let i = 0; i < st.length; i += 50) await env.DB.batch(st.slice(i, i + 50));
@@ -629,6 +697,14 @@ export async function handleSourcing(request, env, session, url, json) {
     if (p === '/rfqs' && m === 'POST') return json(await createRfq(env, await body(), by));
     if (p === '/parse' && m === 'POST') return json(await parseInput(env, (await body()).text || ''));
     if (p === '/sellers' && m === 'GET') return json(await sellers(env, url.searchParams.get('mpn') || '', +url.searchParams.get('qty') || 0, +url.searchParams.get('rfq') || 0, Math.min(20, +url.searchParams.get('cap') || 12)));
+    if (p === '/contacts' && m === 'GET') {   // NC profiles only (no new marketplace search): {sid: {emails, certs, …}}
+      const ids = (url.searchParams.get('ids') || '').split(',').map(x => +x).filter(Boolean).slice(0, 60);
+      const pr = ids.length ? await radar(env, `/api/src/suppliers?ids=${ids.join(',')}&cap=${Math.min(20, +url.searchParams.get('cap') || 12)}`) : { suppliers: {} };
+      const out = {};
+      for (const [sid, x] of Object.entries(pr.suppliers || {})) if (!x.error) out[sid] = { emails: x.emails || [], certs: x.certs || [], countries: x.countries || [],
+        min_order: (x.offices || []).map(o => o.min_order).find(Boolean) || null, pay_terms: (x.offices || []).map(o => o.pay_terms).filter(Boolean)[0] || '', sales: (x.offices || []).flatMap(o => o.sales).slice(0, 8) };
+      return json({ contacts: out, pending: (pr.pending || []).length });
+    }
     if (p === '/sync' && m === 'POST') { const b = await body(); return json(await syncReplies(env, { days: +b.days || 21, max: Math.min(40, +b.max || 25), q: by === 'automation@intransittech.com' && b.q ? String(b.q) : null })); }
     if (p === '/vendors' && m === 'GET') return json(await listVendors(env, { tag: url.searchParams.get('tag'), search: url.searchParams.get('q') }));
     if (p === '/vendor' && m === 'GET') return json(await getVendor(env, (url.searchParams.get('key') || '').toLowerCase()));

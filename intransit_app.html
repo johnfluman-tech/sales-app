@@ -24888,6 +24888,7 @@ var _warm = setInterval(function(){
 'use strict';
 
 var SRC = { tab:'rfqs', rfqs:[], ov:null, cur:null, sellers:null, sellerSel:{}, sellerEmail:{}, sending:null, vendors:null, vendor:null,
+            flt:{ exact:false, src:'all', sort:'score', dir:null, q:'', withEmail:false },
             filter:'open', q:'', compose:{ subject:'', body:'', cn:true, showTarget:false, edited:false }, busy:{} };
 var SOURCING_DOMAIN = 'intransittech.com';
 var CN_RE = /china|hong ?kong|taiwan|^cn$|^hk$|^tw$/i;
@@ -25013,7 +25014,10 @@ window.renderSourcing = function(){
   else if (SRC.tab === 'vendors') body = viewVendors();
   else if (SRC.tab === 'vendor') body = viewVendor();
   else if (SRC.tab === 'inbox') body = viewInbox();
-  e.innerHTML = '<div style="padding:' + (window.innerWidth < 700 ? '8px' : '16px') + ';max-width:1300px;min-width:0">' + head + body + '</div>';
+  // the app's .content is overflow:hidden (flex) — every view brings its own scroll container (same as Call Planner / Email Blast)
+  var keepScroll = (document.getElementById('src-root') || {}).scrollTop || 0;
+  e.innerHTML = '<div id="src-root" style="height:100%;width:100%;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:' + (window.innerWidth < 700 ? '8px 8px 80px' : '16px 18px 80px') + '"><div style="max-width:1300px;min-width:0">' + head + body + '</div></div>';
+  var rt = document.getElementById('src-root'); if (rt && keepScroll && !SRC._top) rt.scrollTop = keepScroll; SRC._top = false;
   if (!SRC.ov && !SRC.busy.ov) loadOverview();
   if (SRC.tab === 'rfqs' && !SRC.loadedList && !SRC.busy.list) loadList();
 };
@@ -25132,32 +25136,98 @@ function viewSends(d){
   return card(h3('Sent to ' + d.sends.length + ' sellers', silent.length ? btn(SRC.busy.follow ? 'Sending…' : 'Follow up ' + silent.length + ' silent', 'data-src="followup"') : '') + '<details' + (d.sends.length <= 12 ? ' open' : '') + '><summary style="font-size:11px;color:var(--text-3);cursor:pointer">' + silent.length + ' waiting · ' + (d.sends.length - silent.length) + ' replied</summary>' + rows + '</details>');
 }
 
+function srcBadge(x){ var c = { NC:'var(--blue-b)', ICS:'var(--purple)', FC:'var(--gold)' }[x] || 'var(--text-2)'; return '<span style="font-family:var(--mono);font-size:9px;font-weight:600;padding:1px 4px;border-radius:3px;border:1px solid ' + c + ';color:' + c + ';margin-right:2px">' + (x === 'FC' ? 'FINDCHIPS' : x) + '</span>'; }
+function sellerSortVal(s, k){
+  if (k === 'score') return s.score;
+  if (k === 'seller') return (s.supplier || '').toLowerCase();
+  if (k === 'mpn') return (s.listings[0] && s.listings[0].part || '').toUpperCase() + ' ' + String(1e9 - (s.qty || 0)).padStart(10, '0');
+  if (k === 'qty') return SRC.flt.exact ? s.qty : s.qty_all;
+  if (k === 'dc') { var y = String(s.dc || '').match(/(\d{2,4})/); return y ? (y[1].length === 2 ? 2000 + +y[1] : +y[1].slice(0, 4)) : 0; }
+  if (k === 'age') { var a = s.listings.map(function(l){ return l.age; }).filter(function(x){ return x != null; }); return a.length ? -Math.min.apply(null, a) : -9999; }
+  if (k === 'src') return s.srcs.length * 10 + (s.srcs.indexOf('NC') >= 0 ? 1 : 0);
+  return 0;
+}
+function visibleSellers(S){
+  var f = SRC.flt, q = (f.q || '').toLowerCase();
+  var list = S.sellers.filter(function(s){
+    if (s.franchise) return false;
+    if (f.exact && s.variant_only) return false;
+    if (f.src === 'NC' && s.srcs.indexOf('NC') < 0) return false;
+    if (f.src === 'ICS' && s.srcs.indexOf('ICS') < 0) return false;
+    if (f.src === 'both' && !(s.srcs.indexOf('NC') >= 0 && s.srcs.indexOf('ICS') >= 0)) return false;
+    if (f.withEmail && !(s.emails && s.emails.length)) return false;
+    if (q && (s.supplier + ' ' + s.listings.map(function(l){ return l.part; }).join(' ') + ' ' + (s.ctr || '')).toLowerCase().indexOf(q) < 0) return false;
+    return true;
+  });
+  var k = f.sort || 'score', dir = f.dir || (k === 'seller' || k === 'mpn' ? 1 : -1);
+  list.sort(function(a, b){ var x = sellerSortVal(a, k), y = sellerSortVal(b, k); return (x < y ? -1 : x > y ? 1 : 0) * dir || b.score - a.score; });
+  return list;
+}
+function emailsFor(s){ var e = SRC.sellerEmail[s.key]; return e && e.length ? e : (s.email ? [s.email] : []); }
+
 function viewSellers(d){
   var r = d.rfq, S = SRC.sellers;
-  var find = btn(SRC.busy.sellers ? 'Searching netCOMPONENTS…' : (S ? 'Refresh sellers' : '🔎 Find sellers on netCOMPONENTS'), 'data-src="sellers"', S ? '' : 'primary');
-  if (!S) return card(h3('Sellers', find) + '<div style="font-size:12px;color:var(--text-2)">Searches netCOMPONENTS for ' + esc(r.mpn) + ', pulls each seller\'s contact email, certifications and terms, and ranks them on stock fit, freshness, ratings and their history with us. You review, then send.</div>');
-  var sel = SRC.sellerSel, picked = S.sellers.filter(function(s){ return sel[s.sid]; });
-  var m = S.market || {};
-  var rows = S.sellers.map(function(s){
-    var emails = (s.profile && s.profile.emails) || [];
-    var em = SRC.sellerEmail[s.sid] || s.email;
-    var reach = emails.length ? (emails.length > 1 ? '<select data-src-em="' + s.sid + '" style="background:var(--s0);color:var(--text);border:1px solid var(--border-hi);font-size:10.5px;max-width:190px">' + emails.map(function(x){ return '<option' + (x === em ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('') + '</select>' : '<span style="font-size:10.5px;color:var(--text-2)">' + esc(emails[0]) + '</span>') :
-      (s.profile ? '<span style="font-size:10px;color:var(--text-3)">no email listed</span>' : '<span style="font-size:10px;color:var(--text-3)">contact not loaded</span>');
+  var find = btn(SRC.busy.sellers ? 'Searching netCOMPONENTS + IC Source + franchise…' : (S ? 'Refresh sellers' : '🔎 Find sellers (netCOMPONENTS + IC Source + franchise)'), 'data-src="sellers"', S ? '' : 'primary');
+  if (!S) return card(h3('Sellers', find) + '<div style="font-size:12px;color:var(--text-2)">Searches netCOMPONENTS, IC Source and franchise distributors (FindChips: Arrow, Mouser, Newark, Verical, RS, TME …) for ' + esc(r.mpn) + ' and its variants (-REEL, -R7 …). Each seller shows every listing with the exact MPN; the same lot listed on both platforms is merged. Then you review and send.</div>');
+  var sel = SRC.sellerSel, f = SRC.flt;
+  var vis = visibleSellers(S);
+  var picked = S.sellers.filter(function(s){ return sel[s.key]; });
+  var m = S.market || {}, src = S.sources || {};
+  var srcLine = function(n, x){ return n + ' ' + (x ? (x.error ? '<span style="color:var(--red)">error</span>' : fmtN(x.kept) + (x.rows !== x.kept ? '/' + fmtN(x.rows) : '')) : '—'); };
+  // franchise / online stock
+  var fr = S.sellers.filter(function(s){ return s.franchise; }).sort(function(a, b){ return (b.qty_all || 0) - (a.qty_all || 0); });
+  var frHtml = fr.length ? card(h3('Franchise / online stock · ' + fr.length, '') +
+    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left"><th style="padding:4px 6px">DISTRIBUTOR</th><th>MPN</th><th style="text-align:right">STOCK</th><th style="text-align:right">PRICE</th><th>SOURCE</th></tr>' +
+    fr.map(function(s){ return s.listings.map(function(l, i){
+      return '<tr style="border-top:1px solid var(--border)"><td style="padding:5px 6px;font-size:12px;color:var(--text);font-weight:' + (i ? 400 : 600) + '">' + (i ? '' : esc(s.supplier)) + '</td>' +
+        '<td style="font-family:var(--mono);font-size:11px;color:' + (l.exact ? 'var(--text)' : 'var(--gold)') + '">' + esc(l.part) + '</td>' +
+        '<td style="text-align:right;font-family:var(--mono);font-size:11px;color:' + (l.qty ? 'var(--green)' : 'var(--text-3)') + '">' + (l.qty ? fmtN(l.qty) : 'none') + '</td>' +
+        '<td style="text-align:right;font-family:var(--mono);font-size:11px">' + (l.price ? money(l.price, l.currency && l.currency !== 'USD' ? l.currency : null) : '—') + '</td>' +
+        '<td style="padding:4px 10px">' + l.srcs.map(srcBadge).join('') + (l.link ? ' <a href="' + esc(l.link) + '" target="_blank" rel="noopener" style="font-size:10px;color:var(--blue-b)">open ↗</a>' : '') + '</td></tr>';
+    }).join(''); }).join('') + '</table></div>') : '';
+  var th = function(label, k, right){ var on = (f.sort || 'score') === k; return '<th data-src="sort" data-k="' + k + '" style="cursor:pointer;white-space:nowrap;padding:4px 6px;' + (right ? 'text-align:right;' : '') + (on ? 'color:var(--gold)' : '') + '">' + label + (on ? ((f.dir || (k === 'seller' || k === 'mpn' ? 1 : -1)) > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</th>'; };
+  var rows = vis.map(function(s){
+    var em = emailsFor(s), all = s.emails || [];
     var st = s.stats || {};
     var dim = s.blacklisted || s.already_sent;
-    return '<tr style="border-top:1px solid var(--border);' + (dim ? 'opacity:.5' : '') + '">' +
-      '<td style="padding:6px"><input type="checkbox" data-src-sel="' + s.sid + '"' + (sel[s.sid] ? ' checked' : '') + (!emails.length || s.blacklisted ? ' disabled' : '') + '></td>' +
-      '<td style="padding:6px">' + scoreDot(s.score) + '</td>' +
-      '<td style="padding:6px;min-width:170px"><div style="color:var(--text);font-weight:600;font-size:12.5px;cursor:pointer" data-src="vendor" data-k="' + esc(s.vendor_key) + '">' + esc(s.supplier) + (st.tag === 'preferred' ? ' ★' : '') + (s.already_sent ? ' <span style="font-size:9.5px;color:var(--blue-b)">SENT</span>' : '') + '</div>' + reach + '</td>' +
-      '<td style="padding:6px;text-align:right;font-family:var(--mono);font-size:11.5px;color:' + (r.qty && s.qty >= r.qty ? 'var(--green)' : 'var(--text-2)') + '">' + fmtN(s.qty) + '</td>' +
-      '<td style="padding:6px;font-size:11px;color:var(--text-2)">' + esc(s.dc || '—') + '</td>' +
-      '<td style="padding:6px;font-size:11px;color:var(--text-2)">' + esc(s.ctr || '') + '<div style="font-size:9.5px;color:var(--text-3)">' + (s.section === 'instock' ? (s.auth ? 'authorized' : 'in-stock') : 'brokered') + ' · ' + esc(s.uploaded || '') + '</div></td>' +
-      '<td style="padding:6px;font-size:10.5px;color:var(--text-2);min-width:340px">' + (s.why || []).map(function(w){ return chip(w, /⛔|⚠|👎|low|stale|old|new on/.test(w) ? 'var(--orange)' : /★|won|👍|preferred|replied/.test(w) ? 'var(--green)' : null); }).join('') + (s.price ? chip('listed $' + s.price) : '') + '</td></tr>';
+    var emBox = function(x){ return '<label style="display:block;font-size:10.5px;color:var(--text-2);white-space:nowrap"><input type="checkbox" data-src-em="' + esc(s.key) + '" value="' + esc(x) + '"' + (em.indexOf(x) >= 0 ? ' checked' : '') + '> ' + esc(x) + '</label>'; };
+    // checked addresses first; more than 3 contacts → the rest fold into "+N more"
+    var ordered = all.filter(function(x){ return em.indexOf(x) >= 0; }).concat(all.filter(function(x){ return em.indexOf(x) < 0; }));
+    var shown = ordered.slice(0, Math.max(3, all.filter(function(x){ return em.indexOf(x) >= 0; }).length)), rest = ordered.slice(shown.length);
+    var reach = all.length ? shown.map(emBox).join('') + (rest.length ? '<details' + (SRC.openEm && SRC.openEm[s.key] ? ' open' : '') + ' data-src-emd="' + esc(s.key) + '"><summary style="font-size:10px;color:var(--blue-b);cursor:pointer">+' + rest.length + ' more contact' + (rest.length > 1 ? 's' : '') + '</summary>' + rest.map(emBox).join('') + '</details>' : '') :
+      '<span style="font-size:10px;color:var(--text-3)">' + (s.sid && !s.profile ? 'contact not loaded' : 'no email on file') + '</span>' +
+      '<input data-src-addem="' + esc(s.key) + '" placeholder="add email…" style="display:block;margin-top:3px;background:var(--s0);color:var(--text);border:1px solid var(--border-hi);font-size:10.5px;padding:2px 4px;width:170px">';
+    var lines = s.listings.filter(function(l){ return !f.exact || l.exact; }).map(function(l){
+      return '<div style="display:flex;gap:8px;align-items:baseline;font-size:11px;line-height:1.5;white-space:nowrap">' +
+        '<span style="font-family:var(--mono);min-width:150px;color:' + (l.exact ? 'var(--text)' : 'var(--gold)') + '">' + esc(l.part) + '</span>' +
+        '<span style="font-family:var(--mono);min-width:64px;text-align:right;color:' + (r.qty && l.qty >= r.qty ? 'var(--green)' : 'var(--text-2)') + '">' + fmtN(l.qty) + (l.qty_alt ? '<span style="color:var(--text-3)"> ≈' + fmtN(l.qty_alt) + '</span>' : '') + '</span>' +
+        '<span style="min-width:44px;color:var(--text-2)">' + esc(l.dc || '—') + '</span>' +
+        '<span style="min-width:62px;color:var(--text-3)">' + (l.age != null ? (l.age === 0 ? 'today' : l.age + 'd ago') : '') + '</span>' +
+        '<span>' + l.srcs.map(srcBadge).join('') + (l.srcs.length > 1 ? '<span style="font-size:9.5px;color:var(--text-3)"> same lot</span>' : '') + '</span>' +
+        (l.section === 'instock' ? '<span style="font-size:9.5px;color:var(--green)">in-stock</span>' : '') + (l.price ? '<span style="font-size:9.5px;color:var(--text-3)">listed $' + l.price + '</span>' : '') + '</div>';
+    }).join('');
+    return '<tr style="border-top:1px solid var(--border);vertical-align:top;' + (dim ? 'opacity:.5' : '') + '">' +
+      '<td style="padding:7px 6px"><input type="checkbox" data-src-sel="' + esc(s.key) + '"' + (sel[s.key] ? ' checked' : '') + (s.blacklisted ? ' disabled' : '') + '></td>' +
+      '<td style="padding:7px 6px">' + scoreDot(s.score) + '</td>' +
+      '<td style="padding:7px 6px;min-width:190px"><div style="color:var(--text);font-weight:600;font-size:12.5px;cursor:pointer" data-src="vendor" data-k="' + esc(s.vendor_key) + '">' + esc(s.supplier) + (st.tag === 'preferred' ? ' ★' : '') + (s.already_sent ? ' <span style="font-size:9.5px;color:var(--blue-b)">SENT</span>' : '') + '</div>' +
+        '<div style="font-size:10px;color:var(--text-3);margin-bottom:3px">' + esc(s.ctr || '') + (s.sqrs ? ' · ' + s.sqrs + '★' : '') + (s.profile && s.profile.certs && s.profile.certs.length ? ' · ' + esc(s.profile.certs.map(function(c){ return c.split(':')[0]; }).slice(0, 2).join(', ')) : '') + '</div>' + reach + '</td>' +
+      '<td style="padding:7px 6px">' + lines + '</td>' +
+      '<td style="padding:7px 6px;text-align:right;font-family:var(--mono);font-size:12px;color:' + (r.qty && s.qty >= r.qty ? 'var(--green)' : 'var(--text)') + '">' + fmtN(f.exact ? s.qty : s.qty_all) + (!f.exact && s.qty !== s.qty_all ? '<div style="font-size:9.5px;color:var(--text-3)">' + fmtN(s.qty) + ' exact</div>' : '') + '</td>' +
+      '<td style="padding:7px 6px;font-size:10.5px;color:var(--text-2);min-width:260px">' + (s.why || []).map(function(w){ return chip(w, /⛔|⚠|👎|low|stale|old|new on|variant only/.test(w) ? 'var(--orange)' : /★|won|👍|preferred|replied|same lot|NC \+ ICS/.test(w) ? 'var(--green)' : null); }).join('') + '</td></tr>';
   }).join('');
-  var actions = btn('Select top 10', 'data-src="selTop"') + btn('Clear', 'data-src="selNone"') + (S.profiles_pending ? btn(SRC.busy.more ? 'Loading…' : 'Load ' + Math.min(12, S.profiles_pending) + ' more contacts', 'data-src="moreContacts"') : '') + find;
-  return card(h3('Sellers · ' + S.sellers.length + ' on netCOMPONENTS', actions) +
-      '<div style="font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-bottom:8px">Market: ' + fmtN(m.total_qty) + ' pcs listed · ' + m.instock_sellers + ' in-stock · ' + m.auth_sellers + ' authorized' + (m.low_price ? ' · listed $' + m.low_price + '–' + m.median_price + ' (median)' : '') + ' · searched ' + ago(S.fetched_at) + '</div>' +
-      '<div style="overflow-x:auto;max-height:520px;overflow-y:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left;position:sticky;top:0;background:var(--s1)"><th></th><th style="padding:4px 6px">SCORE</th><th>SELLER / SEND TO</th><th style="text-align:right">QTY</th><th>DC</th><th>WHERE</th><th>WHY</th></tr>' + rows + '</table></div>') +
+  var pill = function(label, on, attrs){ return '<button ' + attrs + ' style="font-family:var(--mono);font-size:10px;padding:4px 9px;border-radius:9px;cursor:pointer;border:1px solid ' + (on ? 'var(--gold)' : 'var(--border-hi)') + ';background:transparent;color:' + (on ? 'var(--gold)' : 'var(--text-2)') + '">' + label + '</button>'; };
+  var filters = '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px">' +
+    pill('Exact + variants', !f.exact, 'data-src="fltExact" data-v="0"') + pill('Exact only', f.exact, 'data-src="fltExact" data-v="1"') + '<span style="width:8px"></span>' +
+    ['all','NC','ICS','both'].map(function(x){ return pill(x === 'all' ? 'All sources' : x === 'both' ? 'On NC + ICS' : x + ' only', (f.src || 'all') === x, 'data-src="fltSrc" data-k="' + x + '"'); }).join('') + '<span style="width:8px"></span>' +
+    pill('Has email', f.withEmail, 'data-src="fltEmail"') +
+    '<input id="src-sq" value="' + esc(f.q || '') + '" placeholder="Filter seller / MPN / country…" style="' + INP + ';max-width:220px;padding:4px 8px;font-size:11.5px"></div>';
+  var actions = btn('Select top 10', 'data-src="selTop"') + btn('Select all shown with email', 'data-src="selShown"') + btn('Clear', 'data-src="selNone"') + (S.profiles_pending ? btn(SRC.busy.more ? 'Loading…' : 'Load ' + Math.min(12, S.profiles_pending) + ' more contacts', 'data-src="moreContacts"') : '') + find;
+  return frHtml + card(h3('Brokers · ' + vis.length + ' shown of ' + (S.sellers.length - fr.length), actions) +
+      '<div style="font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-bottom:8px">' + srcLine('netCOMPONENTS', src.nc) + ' · ' + srcLine('IC Source', src.ics) + ' · ' + srcLine('FindChips', src.fc) + ' listings · ' + fmtN(m.both_platforms) + ' sellers on both platforms · ' + fmtN(m.total_qty) + ' pcs exact (' + fmtN(m.total_qty_all) + ' incl. variants)' + (m.low_price ? ' · listed $' + m.low_price + '–' + m.median_price + ' median' : '') + ' · searched ' + ago(S.fetched_at) + '</div>' + filters +
+      '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left">' +
+        '<th></th>' + th('SCORE', 'score') + th('SELLER · SEND TO', 'seller') + '<th style="padding:4px 6px;white-space:nowrap"><span data-src="sort" data-k="mpn" style="cursor:pointer;' + (f.sort === 'mpn' ? 'color:var(--gold)' : '') + '">MPN' + (f.sort === 'mpn' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span> · QTY · <span data-src="sort" data-k="dc" style="cursor:pointer;' + (f.sort === 'dc' ? 'color:var(--gold)' : '') + '">DC' + (f.sort === 'dc' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span> · <span data-src="sort" data-k="age" style="cursor:pointer;' + (f.sort === 'age' ? 'color:var(--gold)' : '') + '">UPLOADED' + (f.sort === 'age' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span> · <span data-src="sort" data-k="src" style="cursor:pointer;' + (f.sort === 'src' ? 'color:var(--gold)' : '') + '">SOURCE' + (f.sort === 'src' ? (f.dir > 0 ? ' ▲' : ' ▼') : ' ⇅') + '</span></th>' +
+        th('TOTAL QTY', 'qty', true) + '<th style="padding:4px 6px">WHY</th></tr>' + rows + '</table></div>' +
+      (vis.length ? '' : '<div style="font-size:12px;color:var(--text-3);padding:14px;text-align:center">No sellers match these filters.</div>')) +
     viewCompose(d, picked);
 }
 
@@ -25221,7 +25291,7 @@ function viewInbox(){
 
 // ── actions ───────────────────────────────────────────────────────────
 async function openRfq(id){
-  SRC.tab = 'rfq'; SRC.cur = null; SRC.sellers = null; SRC.sellerSel = {}; SRC.sellerEmail = {}; SRC.editing = false; SRC.compose.edited = false; rerender();
+  SRC._top = true; SRC.tab = 'rfq'; SRC.cur = null; SRC.sellers = null; SRC.sellerSel = {}; SRC.sellerEmail = {}; SRC.editing = false; SRC.compose.edited = false; rerender();
   try { SRC.cur = await api('/rfq/' + id); } catch(e) { toast(e.message, 'error'); SRC.tab = 'rfqs'; }
   rerender();
 }
@@ -25231,15 +25301,18 @@ async function findSellers(cap){
   try {
     var S = await api('/sellers?mpn=' + encodeURIComponent(r.mpn) + '&qty=' + (r.qty || 0) + '&rfq=' + r.id + '&cap=' + (cap || 12));
     SRC.sellers = S;
-    SRC.sellerSel = {}; S.sellers.forEach(function(s){ if (s.pick) SRC.sellerSel[s.sid] = true; });
-    if (!S.sellers.length) toast('No netCOMPONENTS listings for ' + r.mpn + (S.note ? ' (' + S.note + ')' : ''), 'error');
+    SRC.sellerSel = {}; SRC.sellerEmail = {}; S.sellers.forEach(function(s){ if (s.pick) SRC.sellerSel[s.key] = true; });
+    if (!S.sellers.length) toast('No listings found for ' + r.mpn, 'error');
+    var se = S.sources || {}; ['nc','ics','fc'].forEach(function(k){ if (se[k] && se[k].error) toast((k === 'nc' ? 'netCOMPONENTS' : k === 'ics' ? 'IC Source' : 'FindChips') + ': ' + se[k].error, 'error'); });
   } catch(e) { toast('Seller search: ' + e.message, 'error'); }
   SRC.busy.sellers = false; rerender();
 }
 async function sendRfqs(){
   var d = SRC.cur, r = d.rfq, S = SRC.sellers;
   readCompose();
-  var list = S.sellers.filter(function(s){ return SRC.sellerSel[s.sid]; }).map(function(s){ return { s:s, email: SRC.sellerEmail[s.sid] || s.email }; }).filter(function(x){ return x.email; });
+  var list = S.sellers.filter(function(s){ return SRC.sellerSel[s.key]; }).map(function(s){ return { s:s, emails: emailsFor(s) }; }).filter(function(x){ return x.emails.length; });
+  var noMail = S.sellers.filter(function(s){ return SRC.sellerSel[s.key] && !emailsFor(s).length; }).length;
+  if (noMail) toast(noMail + ' selected seller' + (noMail > 1 ? 's have' : ' has') + ' no email and will be skipped', 'error');
   if (!list.length) return;
   if (!confirm('Send this RFQ to ' + list.length + ' seller' + (list.length === 1 ? '' : 's') + ' from ' + myEmail() + '?')) return;
   try { await composeToken(); } catch(e) { toast(e.message, 'error'); return; }
@@ -25249,10 +25322,13 @@ async function sendRfqs(){
     if (SRC.sending.stop) break;
     var x = list[i], s = x.s, ctry = (s.profile && (s.profile.countries || [])[0]) || s.ctr || '';
     try {
-      var res = await gmailSend(mime({ to:x.email, toName:s.supplier, replyTo:replyToFor(r), subject:SRC.compose.subject, html:bodyHtml(r, SRC.compose.body, ctry + ' ' + (s.ctr || '')) }));
+      // remind each seller which of their listings we mean (exact MPN, qty, DC as they listed it)
+      var mine = s.listings.slice(0, 4).map(function(l){ return '  ' + l.part + ' – ' + fmtN(l.qty) + ' pcs' + (l.dc ? ', DC ' + l.dc : ''); }).join('\n');
+      var bodyTxt = SRC.compose.body.replace(/\n\nPlease include/, '\n\nYour listing' + (s.listings.length > 1 ? 's' : '') + ' we saw:\n' + mine + '\n\nPlease include');
+      var res = await gmailSend(mime({ to:x.emails.join(', '), toName:x.emails.length === 1 ? s.supplier : '', replyTo:replyToFor(r), subject:SRC.compose.subject, html:bodyHtml(r, bodyTxt, ctry + ' ' + (s.ctr || '')) }));
       SRC.sending.ok++;
-      logs.push({ vendor_key:s.vendor_key, vendor_name:s.supplier, sid:s.sid, email:x.email, channel:'gmail', gmail_id:res.id, thread_id:res.threadId, country:ctry,
-                  listing:{ qty:s.qty, dc:s.dc, section:s.section, uploaded:s.uploaded, score:s.score } });
+      logs.push({ vendor_key:s.vendor_key, vendor_name:s.supplier, sid:s.sid, email:x.emails.join(', '), channel:'gmail', gmail_id:res.id, thread_id:res.threadId, country:ctry,
+                  listing:{ qty:s.qty, qty_all:s.qty_all, parts:s.listings.slice(0, 6).map(function(l){ return l.part + ' ' + l.qty + ' ' + l.srcs.join('+'); }), score:s.score } });
     } catch(e) {
       SRC.sending.bad++;
       if (/403|permission/.test(e.message) && i === 0) { toast(e.message, 'error'); break; }
@@ -25317,7 +25393,19 @@ function ensureClick(){
   document.addEventListener('change', function(ev){
     var t = ev.target; if (!t) return;
     if (t.dataset && t.dataset.srcSel) { SRC.sellerSel[t.dataset.srcSel] = t.checked; readCompose(); rerender(); }
-    else if (t.dataset && t.dataset.srcEm) SRC.sellerEmail[t.dataset.srcEm] = t.value;
+    else if (t.dataset && t.dataset.srcEm) {
+      // several contacts at one seller -> one email to all of them
+      var k = t.dataset.srcEm, sl = SRC.sellers.sellers.find(function(x){ return x.key === k; });
+      var cur = emailsFor(sl).slice(); var i = cur.indexOf(t.value);
+      if (t.checked && i < 0) cur.push(t.value); if (!t.checked && i >= 0) cur.splice(i, 1);
+      SRC.sellerEmail[k] = cur; if (cur.length) SRC.sellerSel[k] = true;
+      readCompose(); rerender();
+    }
+    else if (t.dataset && t.dataset.srcAddem) {
+      var v = String(t.value || '').trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) { toast('Not an email address', 'error'); return; }
+      var s2 = SRC.sellers.sellers.find(function(x){ return x.key === t.dataset.srcAddem; });
+      if (s2) { s2.emails = (s2.emails || []).concat([v]); if (!s2.email) s2.email = v; SRC.sellerEmail[s2.key] = emailsFor(s2).concat([v]).filter(function(x, i, a){ return a.indexOf(x) === i; }); SRC.sellerSel[s2.key] = true; readCompose(); rerender(); }
+    }
     else if (t.id === 'src-showtarget') {
       // add/remove the "Target price:" line in the body (keeps any other edits the rep made)
       readCompose();
@@ -25328,6 +25416,7 @@ function ensureClick(){
     else if (t.id === 'src-cn') readCompose();
     else if (t.dataset && t.dataset.pl != null && SRC.parsed) SRC.parsed[t.dataset.pl]._off = !t.checked;
   });
+  document.addEventListener('toggle', function(ev){ var t = ev.target; if (t && t.dataset && t.dataset.srcEmd) { SRC.openEm = SRC.openEm || {}; SRC.openEm[t.dataset.srcEmd] = t.open; } }, true);
   document.addEventListener('input', function(ev){
     var t = ev.target; if (!t) return;
     if (t.id === 'src-subj' || t.id === 'src-body') { SRC.compose.edited = true; readCompose(); }
@@ -25337,13 +25426,14 @@ function ensureClick(){
     var t = ev.target; if (!t || ev.key !== 'Enter') return;
     if (t.id === 'src-q') { SRC.q = t.value.trim(); SRC.loadedList = false; loadList(); }
     if (t.id === 'src-vq') { SRC.vq = t.value.trim(); loadVendors(); }
+    if (t.id === 'src-sq') { SRC.flt.q = t.value.trim(); readCompose(); rerender(); var e2 = document.getElementById('src-sq'); if (e2) { e2.focus(); e2.setSelectionRange(e2.value.length, e2.value.length); } }
   });
   document.addEventListener('click', async function(ev){
     var b = ev.target.closest && ev.target.closest('[data-src]'); if (!b) return;
     if (state.activeView !== 'sourcing' && !document.getElementById('src-modal')) return;
     var a = b.dataset.src, k = b.dataset.k;
     try {
-      if (a === 'tab') { SRC.tab = k; if (k === 'rfqs') { SRC.loadedList = false; } if (k === 'vendors') SRC.vendors = null; if (k === 'inbox') SRC.inbox = null; rerender(); }
+      if (a === 'tab') { SRC._top = true; SRC.tab = k; if (k === 'rfqs') { SRC.loadedList = false; } if (k === 'vendors') SRC.vendors = null; if (k === 'inbox') SRC.inbox = null; rerender(); }
       else if (a === 'filter') { SRC.filter = k; SRC.loadedList = false; loadList(); }
       else if (a === 'open') openRfq(+b.dataset.id);
       else if (a === 'sync') { SRC.busy.sync = true; rerender(); var s = await api('/sync', 'POST', {}); SRC.busy.sync = false; SRC.ov = null; toast('Replies: ' + s.new + ' new · ' + s.quotes + ' quotes' + (s.errors ? ' · ' + s.errors + ' errors' : ''), s.errors ? 'error' : 'success'); if (SRC.tab === 'rfq') await refreshCur(); else { SRC.loadedList = false; rerender(); } }
@@ -25368,8 +25458,22 @@ function ensureClick(){
         await openRfq(cr.rfq.id); findSellers();
       }
       else if (a === 'sellers') findSellers();
-      else if (a === 'moreContacts') { SRC.busy.more = true; rerender(); await findSellers(12); SRC.busy.more = false; rerender(); }
-      else if (a === 'selTop') { readCompose(); SRC.sellerSel = {}; var n = 0; SRC.sellers.sellers.forEach(function(s){ if (n < 10 && !s.blacklisted && !s.already_sent && s.email) { SRC.sellerSel[s.sid] = true; n++; } }); rerender(); }
+      else if (a === 'moreContacts') {
+        // contacts only: no new netCOMPONENTS / IC Source search (IC Source searches count against the plan)
+        readCompose(); SRC.busy.more = true; rerender();
+        var need = visibleSellers(SRC.sellers).concat(SRC.sellers.sellers).filter(function(s, i, arr){ return s.sid && !s.profile && arr.indexOf(s) === i; }).map(function(s){ return s.sid; }).slice(0, 12);
+        try {
+          var cj = await api('/contacts?cap=12&ids=' + need.join(','));
+          SRC.sellers.sellers.forEach(function(s){ var c = s.sid && cj.contacts[s.sid]; if (!c) return; s.profile = c; s.emails = c.emails.concat((s.emails || []).filter(function(x){ return c.emails.indexOf(x) < 0; })); if (!s.email) s.email = s.emails.find(function(e){ return /^sales\d*@/.test(e); }) || s.emails[0] || null; });
+          SRC.sellers.profiles_pending = Math.max(0, (SRC.sellers.profiles_pending || 0) - Object.keys(cj.contacts).length);
+        } finally { SRC.busy.more = false; rerender(); }
+      }
+      else if (a === 'selTop') { readCompose(); SRC.sellerSel = {}; var n = 0; visibleSellers(SRC.sellers).forEach(function(s){ if (n < 10 && !s.blacklisted && !s.already_sent && emailsFor(s).length) { SRC.sellerSel[s.key] = true; n++; } }); rerender(); }
+      else if (a === 'selShown') { readCompose(); visibleSellers(SRC.sellers).forEach(function(s){ if (!s.blacklisted && !s.already_sent && emailsFor(s).length) SRC.sellerSel[s.key] = true; }); rerender(); }
+      else if (a === 'sort') { readCompose(); var f = SRC.flt; if (f.sort === k) f.dir = -(f.dir || (k === 'seller' || k === 'mpn' ? 1 : -1)); else { f.sort = k; f.dir = (k === 'seller' || k === 'mpn') ? 1 : -1; } rerender(); }
+      else if (a === 'fltExact') { readCompose(); SRC.flt.exact = b.dataset.v === '1'; rerender(); }
+      else if (a === 'fltSrc') { readCompose(); SRC.flt.src = k; rerender(); }
+      else if (a === 'fltEmail') { readCompose(); SRC.flt.withEmail = !SRC.flt.withEmail; rerender(); }
       else if (a === 'selNone') { readCompose(); SRC.sellerSel = {}; rerender(); }
       else if (a === 'send') sendRfqs();
       else if (a === 'stopSend') { if (SRC.sending) SRC.sending.stop = true; }

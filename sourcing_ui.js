@@ -229,6 +229,27 @@ function viewRfq(){
   return head + viewAnalysis(d) + viewQuotes(d) + tq + viewSends(d) + viewSellers(d);
 }
 
+function askBox(d){
+  var chat = d.rfq.ai_chat || [];
+  var ex = ['Who has it in stock under $34 with DC 2025+?', 'Which vendors have we bought from before?', 'Which offers are exact MPN, not -REEL?', 'Which vendors asked us questions and what?', 'Rank the top 5 by price and risk'];
+  return '<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">' +
+    '<div style="font-family:var(--mono);font-size:10px;color:var(--text-3);margin-bottom:6px">💬 ASK AI ABOUT THESE REPLIES' + (chat.length ? ' · <span data-src="askClear" style="cursor:pointer;text-decoration:underline">clear chat</span>' : '') + '</div>' +
+    (chat.length ? '<div id="src-askchat" style="max-height:340px;overflow:auto;margin-bottom:8px">' + chat.map(function(c){
+      return '<div style="margin:6px 0"><div style="font-size:12px;color:var(--text);font-weight:600">❓ ' + esc(c.q) + '</div>' +
+        '<div style="font-size:12px;color:var(--text-2);white-space:pre-wrap;margin:3px 0 0 18px;line-height:1.5">' + esc(c.a) + '</div></div>'; }).join('') + '</div>' : '') +
+    (SRC.busy.ask ? '<div style="font-size:12px;color:var(--text-3);margin-bottom:6px">✨ Thinking about: ' + esc(SRC.askPending || '') + '…</div>' : '') +
+    '<div style="display:flex;gap:6px"><input id="src-ask" placeholder="Ask anything about these replies, e.g. who can ship 2,000 this week under $33?" style="' + INP + ';flex:1" ' + (SRC.busy.ask ? 'disabled' : '') + '>' +
+      btn(SRC.busy.ask ? 'Asking…' : 'Ask', 'data-src="ask"', 'primary') + '</div>' +
+    (!chat.length ? '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">' + ex.map(function(x){ return '<span data-src="askEx" data-k="' + esc(x) + '" style="cursor:pointer;font-size:10.5px;padding:3px 8px;border:1px solid var(--border-hi);border-radius:12px;color:var(--text-2)">' + esc(x) + '</span>'; }).join('') + '</div>' : '') +
+  '</div>';
+}
+async function askAi(question){
+  question = String(question || '').trim(); if (!question || SRC.busy.ask) return;
+  SRC.busy.ask = true; SRC.askPending = question; rerender();
+  try { var r = await api('/rfq/' + SRC.cur.rfq.id + '/ask', 'POST', { question: question }); SRC.cur.rfq.ai_chat = r.chat; }
+  catch(e) { toast(e.message, 'error'); }
+  finally { SRC.busy.ask = false; SRC.askPending = ''; rerender(); setTimeout(function(){ var c = document.getElementById('src-askchat'); if (c) c.scrollTop = c.scrollHeight; var i = document.getElementById('src-ask'); if (i) i.focus(); }, 30); }
+}
 function viewAnalysis(d){
   var a = d.rfq.ai, qn = d.quotes.filter(function(q){ return q.status === 'active'; }).length;
   if (!qn) return '';
@@ -243,7 +264,7 @@ function viewAnalysis(d){
     ((a.next_steps || []).length ? '<div style="margin-top:8px;font-size:12px;color:var(--text-2)"><b>Next:</b> ' + a.next_steps.map(esc).join(' · ') + '</div>' : '') +
     '<div style="margin-top:6px;font-family:var(--mono);font-size:10px;color:var(--text-3)">analyzed ' + ago(d.rfq.ai_at) + ' · ' + qn + ' replies</div>'
   ) : '<div style="font-size:12px;color:var(--text-2)">' + qn + ' replies in. Let AI rank them on price, quantity, date code, lead time, risk flags and each vendor\'s history with us.</div>';
-  return card(h3('✨ Best options', btn(SRC.busy.analyze ? 'Analyzing…' : (a ? 'Re-analyze' : 'Analyze replies'), 'data-src="analyze"', 'primary')) + inner, 'border-color:var(--border-acc)');
+  return card(h3('✨ Best options', btn(SRC.busy.analyze ? 'Analyzing…' : (a ? 'Re-analyze' : 'Analyze replies'), 'data-src="analyze"', 'primary')) + inner + askBox(d), 'border-color:var(--border-acc)');
 }
 
 // -- Replies: region of a replying vendor (vendor country, else company name, else email domain) --
@@ -993,6 +1014,7 @@ function ensureClick(){
     var t = ev.target; if (!t || ev.key !== 'Enter') return;
     if (t.id === 'src-q') { SRC.q = t.value.trim(); SRC.loadedList = false; loadList(); }
     if (t.id === 'src-vq') { SRC.vq = t.value.trim(); loadVendors(); }
+    if (t.id === 'src-ask') { askAi(t.value); }
     if (t.id === 'src-qtext') { SRC.qf = SRC.qf || {}; SRC.qf.text = t.value.trim(); rerender(); var e3 = document.getElementById('src-qtext'); if (e3) { e3.focus(); e3.setSelectionRange(e3.value.length, e3.value.length); } }
     if (t.id === 'src-sq') { SRC.flt.q = t.value.trim(); readCompose(); rerender(); var e2 = document.getElementById('src-sq'); if (e2) { e2.focus(); e2.setSelectionRange(e2.value.length, e2.value.length); } }
   });
@@ -1059,6 +1081,9 @@ function ensureClick(){
         draftModal({ kind:'reply', to:rq.email, vendor:rq.vendor_name, thread_id:rq.thread_id, questions:rq.questions || [], excerpt:rq.excerpt || '', text:'Hi,\n\n' }, SRC.cur.rfq);
         setTimeout(function(){ var t = document.getElementById('src-dr-text'); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }, 50);
       }
+      else if (a === 'ask') { askAi((document.getElementById('src-ask') || {}).value); }
+      else if (a === 'askEx') { askAi(k); }
+      else if (a === 'askClear') { await api('/rfq/' + SRC.cur.rfq.id + '/askclear', 'POST', {}); SRC.cur.rfq.ai_chat = []; rerender(); }
       else if (a === 'qview') { SRC.qView = SRC.qView === 'wide' ? 'compact' : 'wide'; try { localStorage.setItem('src_qview', SRC.qView); } catch(e) {} rerender(); }
       else if (a === 'fullscreen') { SRC.full = !SRC.full; rerender(); }
       else if (a === 'qcolPanel') { SRC.qcolPanel = !SRC.qcolPanel; rerender(); }

@@ -56,7 +56,8 @@ async function ensureSchema(env) {
   await env.DB.prepare('ALTER TABLE src_quotes ADD COLUMN questions TEXT').run().catch(() => {});   // Dec 9: what the vendor asked us
   await env.DB.prepare('ALTER TABLE src_vendors ADD COLUMN est_year INTEGER').run().catch(() => {});  // Dec 9: year founded (NC profile)
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS src_po_hist (vkey TEXT PRIMARY KEY, crm_ids TEXT, crm_name TEXT, pos INTEGER, total REAL, first_po TEXT, last_po TEXT, last_po_num TEXT, updated_at TEXT)`).run();   // Dec 9: CRM purchase history (pushed from RDS02)
-  await env.DB.prepare('ALTER TABLE src_vendors ADD COLUMN nc_year INTEGER').run().catch(() => {});   // Dec 9: year registered on netCOMPONENTS
+  await env.DB.prepare('ALTER TABLE src_vendors ADD COLUMN nc_year INTEGER').run().catch(() => {});
+  await env.DB.prepare('ALTER TABLE src_rfqs ADD COLUMN ai_chat TEXT').run().catch(() => {});   // Dec 9: Ask-AI chat per RFQ   // Dec 9: year registered on netCOMPONENTS
   _schemaOk = true;
 }
 
@@ -399,7 +400,7 @@ async function getRfq(env, id) {
   const sends = (await env.DB.prepare('SELECT * FROM src_sends WHERE rfq_id = ? ORDER BY id').bind(id).all()).results || [];
   const quotes = (await env.DB.prepare('SELECT * FROM src_quotes WHERE rfq_id = ? ORDER BY (kind = \'quote\') DESC, price IS NULL, price, received_at').bind(id).all()).results || [];
   const stats = await vendorStats(env, [...sends.map(s => s.vendor_key), ...quotes.map(q => q.vendor_key)]);
-  return { rfq: { ...r, ai: parseJsonLoose(r.ai_json), ai_json: undefined }, sends, quotes: quotes.map(q => ({ ...q, flags: safeArr(q.flags), questions: safeArr(q.questions) })), vendors: stats,
+  return { rfq: { ...r, ai: parseJsonLoose(r.ai_json), ai_json: undefined, ai_chat: safeArr(r.ai_chat) }, sends, quotes: quotes.map(q => ({ ...q, flags: safeArr(q.flags), questions: safeArr(q.questions) })), vendors: stats,
     team_quotes: await teamQuotes(env, r.mpn, [r.id]) };
 }
 const safeArr = s => { try { const a = JSON.parse(s || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
@@ -530,8 +531,12 @@ SUBJECT: ${subject}
 ATTACHMENTS: ${files.length ? files.map(f => f.name).join(', ') : 'none'}
 --- REPLY (newest part) ---
 ${clip(body, 6000)}`;
-  const out = await claude(env, MODEL_FAST, EXTRACT_SYS, user, 1200);
-  return parseJsonLoose(out) || { kind: 'other', offers: [], flags: [], summary: 'could not parse' };
+  const out = await claude(env, MODEL_FAST, EXTRACT_SYS, user, 2000);
+  const j = parseJsonLoose(out);
+  if (j) return j;
+  // Dec 9: Delsheng 2-lot quote came back unreadable → retry once on the smarter model
+  const out2 = await claude(env, MODEL_SMART, EXTRACT_SYS, user, 2500).catch(() => '');
+  return parseJsonLoose(out2) || { kind: 'other', offers: [], flags: [], summary: 'could not parse' };
 }
 async function labelId(env, tok, name) {
   const cacheKey = 'label:' + name;
@@ -697,6 +702,37 @@ ${lines}`;
   if (!j) throw new Error('AI analysis could not be read, try Re-analyze (' + clip(String(out || ''), 80) + ')');
   await env.DB.prepare('UPDATE src_rfqs SET ai_json = ?, ai_at = ? WHERE id = ?').bind(JSON.stringify(j), nowIso(), id).run();
   return { ...(await getRfq(env, id)) };
+}
+
+// ── AI: free-form questions about one RFQ's replies (Dec 9). Chat kept on the RFQ (last 30 turns). ──
+async function askRfq(env, id, b) {
+  const qText = clip(String(b.question || '').trim(), 1000);
+  if (!qText) throw new Error('Type a question');
+  const d = await getRfq(env, id);
+  const r = d.rfq, vend = d.vendors;
+  const quotes = d.quotes.filter(q => q.status === 'active');
+  const toUsd = q => q.price == null ? 9e9 : (String(q.currency || 'USD').toUpperCase() === 'CNY' ? q.price / 7.2 : q.price);
+  const rows = quotes.slice().sort((a, b) => toUsd(a) - toUsd(b)).slice(0, 110).map(q => {
+    const v = vend[q.vendor_key] || {}, e = v.erai, h = v.po_hist;
+    const age = v.est_year || v.nc_year ? (new Date().getFullYear() - (v.est_year || v.nc_year)) + 'y' : '-';
+    return `#${q.id} ${clip(q.vendor_name, 36)} <${q.email || ''}> | ${q.kind} | ${q.mpn || r.mpn} | ${q.price != null ? q.price + ' ' + (q.currency || 'USD') : '-'} | qty ${q.qty ?? '-'} | moq ${q.moq ?? '-'} | dc ${q.dc || '-'} | lead ${q.lead_time || '-'} | cond ${q.condition || '-'} | coo ${q.coo || '-'} | pkg ${q.packaging || '-'} | terms ${clip(q.terms, 40) || '-'} | risk ${q.risk ?? '-'}` +
+      ` | ${clip(v.country || '', 20) || '-'} | age ${age} | ${h ? h.pos + ' POs with us ($' + Math.round(h.total) + ', last ' + h.last + ')' : 'never bought'} | ERAI ${e ? (e.found ? (e.member ? 'member' : 'listed') + (e.reports ? ', ' + e.reports + ' active reports' : '') + (e.ai ? ', ' + e.ai + ' archived' : '') + (e.it ? ', identity theft x' + e.it : '') : 'not in ERAI') : 'not checked'}` +
+      `${(q.flags || []).length ? ' | flags ' + q.flags.slice(0, 3).join('; ') : ''}${(q.questions || []).length ? ' | they ask: ' + q.questions.slice(0, 2).join(' / ') : ''} | says: ${clip(q.summary || q.excerpt, 140)}`;
+  });
+  const prev = Array.isArray(r.ai_chat) ? r.ai_chat : safeArr(r.ai_chat);
+  const chat = prev.slice(-10);
+  const sys = `You are the senior buyer at Intransit Technologies, an independent electronic-components distributor. Answer the rep's question about the supplier replies for ONE RFQ, using ONLY the data given.
+Be direct and short (plain text, max ~180 words; short bullet lines are fine). Name vendors with their price, and refer to replies as #id when useful. If the data does not say, say so; never invent stock, prices or history.
+A price far below the cluster is a counterfeit warning. CNY ≈ 7.2 per USD. Reply #ids are database ids (not sequential); the list below is ALL active replies. -REEL / -TR suffixes are packaging variants of the same part.`;
+  const ctx = `RFQ ${r.code}: ${r.mpn}${r.mfr ? ' (' + r.mfr + ')' : ''}, need ${r.qty || '?'} pcs${r.target ? ', target $' + r.target : ''}${r.dc_req ? ', DC req ' + r.dc_req : ''}${r.need_by ? ', need by ' + r.need_by : ''}.
+${r.notes ? 'Notes: ' + r.notes + '\n' : ''}${r.ai ? 'Earlier AI pick: ' + clip(r.ai.headline, 200) + '\n' : ''}REPLIES (${quotes.length}, cheapest first):
+${rows.join('\n')}`;
+  const convo = chat.map(c => `Q: ${c.q}\nA: ${c.a}`).join('\n\n');
+  const user = clip(ctx, 70000) + (convo ? '\n\nEARLIER IN THIS CHAT:\n' + clip(convo, 4000) : '') + '\n\nQUESTION: ' + qText;
+  const ans = String(await claude(env, MODEL_SMART, sys, user, 1200) || '').trim() || 'No answer came back, try again.';
+  const next = prev.concat([{ q: qText, a: ans, by: (b.by || ''), at: nowIso() }]).slice(-30);
+  await env.DB.prepare('UPDATE src_rfqs SET ai_chat = ? WHERE id = ?').bind(JSON.stringify(next), id).run();
+  return { answer: ans, chat: next };
 }
 
 // ── AI: draft a counter / follow-up / PO request (text only, the rep sends it) ──
@@ -880,6 +916,32 @@ export async function handleSourcing(request, env, session, url, json) {
       for (let i = 0; i < st.length; i += 80) await env.DB.batch(st.slice(i, i + 80));
       return json({ ok: true, vendors_in: (b.rows || []).length, keys: Object.keys(agg).length });
     }
+    if (p === '/reparse' && m === 'POST') {   // re-read replies stored as "could not parse" (from their saved email text)
+      if (!seeAll(session)) return json({ error: 'Admin only' }, 403);
+      const b = await body();
+      const rows = (await env.DB.prepare(`SELECT q.*, r.code, r.mpn rmpn, r.qty rqty, r.target, r.mfr rmfr FROM src_quotes q JOIN src_rfqs r ON r.id = q.rfq_id
+          WHERE ${b.quote_id ? 'q.id = ?' : "q.summary = 'could not parse'"} ORDER BY q.id LIMIT 15`).bind(...(b.quote_id ? [+b.quote_id] : [])).all()).results || [];
+      const done = [];
+      for (const q of rows) {
+        const x = await extractReply(env, { code: q.code, mpn: q.rmpn, qty: q.rqty, target: q.target, mfr: q.rmfr }, q.excerpt || '', '', q.email || '', []);
+        if (!x || x.summary === 'could not parse') { done.push({ id: q.id, ok: false }); continue; }
+        const kind = ['quote', 'no_stock', 'question', 'declined', 'auto_reply', 'other'].includes(x.kind) ? x.kind : 'other';
+        const offers = kind === 'quote' && (x.offers || []).length ? x.offers.slice(0, 6) : [{}];
+        const st2 = [env.DB.prepare('DELETE FROM src_quotes WHERE id = ?').bind(q.id)];
+        for (const o of offers) st2.push(env.DB.prepare(`INSERT INTO src_quotes (rfq_id, send_id, vendor_key, vendor_name, email, gmail_id, thread_id, received_at, kind, mpn, mfr, qty, price, currency,
+            dc, lead_time, lead_days, condition, coo, packaging, moq, terms, valid, flags, summary, excerpt, has_attachment, risk, created_at, questions, status)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
+          q.rfq_id, q.send_id, q.vendor_key, q.vendor_name, q.email, q.gmail_id, q.thread_id, q.received_at, kind,
+          clip(o.mpn || q.rmpn, 60), clip(o.mfr, 60), +o.qty || null, num(o.price), clip(o.currency || 'USD', 8), clip(o.dc, 30), clip(o.lead_time, 60),
+          Number.isFinite(+o.lead_days) && o.lead_days !== null ? +o.lead_days : null, clip(o.condition, 60), clip(o.coo, 40), clip(o.packaging, 60),
+          +o.moq || null, clip(o.terms, 120), clip(o.valid, 60), JSON.stringify((x.flags || []).slice(0, 8)), clip(x.summary, 300), q.excerpt,
+          q.has_attachment || 0, Number.isFinite(+x.risk) ? Math.max(0, Math.min(100, +x.risk)) : null, nowIso(),
+          JSON.stringify((x.questions || []).filter(Boolean).slice(0, 6).map(t => clip(t, 200))), q.status || 'active'));
+        await env.DB.batch(st2);
+        done.push({ id: q.id, ok: true, kind, offers: offers.length, summary: x.summary });
+      }
+      return json({ done });
+    }
     if (p === '/age-backfill' && m === 'POST') {   // admin: run each RFQ's seller search once so supplier ages get stored
       if (!seeAll(session)) return json({ error: 'Admin only' }, 403);
       const after = +((await body()).after || 0);
@@ -939,6 +1001,8 @@ export async function handleSourcing(request, env, session, url, json) {
       if (sub === '/sends' && m === 'POST') return json(await logSends(env, id, (await body()).sends, by));
       if (sub === '/followups' && m === 'POST') return json(await markFollowups(env, id, (await body()).send_ids));
       if (sub === '/analyze' && m === 'POST') return json(await analyzeRfq(env, id));
+      if (sub === '/ask' && m === 'POST') { const b = await body(); return json(await askRfq(env, id, { ...b, by })); }
+      if (sub === '/askclear' && m === 'POST') { await env.DB.prepare('UPDATE src_rfqs SET ai_chat = NULL WHERE id = ?').bind(id).run(); return json({ ok: true }); }
       if (sub === '/draft' && m === 'POST') return json(await draftMessage(env, id, await body()));
       if (sub === '/quote' && m === 'PATCH') {
         const b = await body();

@@ -552,7 +552,7 @@ export async function syncReplies(env, opts = {}) {
         continue;
       }
       const x = await extractReply(env, rfq, body, subject, fromAddr, parts.files,
-        coded ? '' : 'NOTE: this email was found by searching the MPN, it does not carry our RFQ code. If it is marketing, a newsletter, a buyer asking US for parts, or not about this MPN, return kind "other". IC Source "RFQ response" emails and portal quotes ARE seller offers.');
+        coded ? '' : 'NOTE: this email was found by searching the MPN, it does not carry our RFQ code. It IS a seller offer (kind "quote") when a supplier quotes this MPN OR a packaging/suffix variant of it (e.g. -REEL, -R7, /TR, #PBF, -ND: same part, different packaging): replies to our IC Source "WTB" / "WTS match" emails, IC Source "RFQ response" emails, portal quotes, and replies to direct emails from John asking for the part all count. Supplier asking us for details/target = "question". Only return "other" for marketing, newsletters, a BUYER asking US to sell them parts, or a clearly different part.');
       // found by MPN only (no code): keep it only when it is really a seller answering about this part
       if (!coded && !['quote', 'no_stock', 'declined', 'question'].includes(x.kind)) {
         await env.DB.prepare('INSERT OR REPLACE INTO src_inbox (gmail_id, rfq_id, vendor_key, from_addr, subject, received_at, kind, processed_at, error) VALUES (?,?,?,?,?,?,?,?,?)')

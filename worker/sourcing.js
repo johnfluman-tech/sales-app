@@ -132,7 +132,9 @@ async function vendorStats(env, keys) {
     for (const r of ev.results || []) Object.assign(out[r.vendor_key], { up: r.up || 0, down: r.down || 0, quality: r.quality || 0, pos: r.pos || 0 });
     const er = await env.DB.prepare(`SELECT * FROM src_erai WHERE vendor_key IN (${qs})`).bind(...part).all();
     for (const r of er.results || []) out[r.vendor_key].erai = { found: !!r.found, company: r.company, city: r.city, member: !!r.member,
-      a: r.a || 0, d: r.d || 0, rp: r.rp || 0, it: r.it || 0, ai: r.ai || 0, reports: (r.a || 0) + (r.d || 0) + (r.rp || 0) + (r.it || 0) + (r.ai || 0), checked_at: r.checked_at };
+      a: r.a || 0, d: r.d || 0, rp: r.rp || 0, it: r.it || 0, ai: r.ai || 0,
+      // ERAI codes (John): A alerts, D disputes, RP reported bad parts = active negatives; AI archived incidents; IT identity theft (someone posing as them)
+      reports: (r.a || 0) + (r.d || 0) + (r.rp || 0), archived: r.ai || 0, checked_at: r.checked_at };
     for (const r of v.results || []) Object.assign(out[r.vendor_key], { name: r.name, country: r.country, tag: r.tag, tag_reason: r.tag_reason, ai_summary: r.ai_summary });
   }
   return out;

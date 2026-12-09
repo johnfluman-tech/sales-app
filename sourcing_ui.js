@@ -262,7 +262,9 @@ function qDefDir(k){ return (k === 'region' || k === 'vendor' || k === 'price' |
 // ERAI: 2 = member, 1 = listed (not a member), 0 = not found / not checked
 function eraiOf(v){ return (v && v.erai) || null; }
 function eraiRank(v){ var e = eraiOf(v); return !e || !e.found ? 0 : e.member ? 2 : 1; }
-function eraiReports(v){ var e = eraiOf(v); return e && e.found ? e.reports || 0 : 0; }
+// ERAI codes: A alerts, D disputes, RP reported bad parts (active negatives) · AI archived incidents · IT identity theft (someone posing as them)
+function eraiReports(v){ var e = eraiOf(v); return e && e.found ? (e.a || 0) + (e.d || 0) + (e.rp || 0) : 0; }
+function eraiStatus(v){ var e = eraiOf(v); if (!e || !e.found) return ''; return eraiReports(v) ? 'active' : e.ai ? 'archived' : e.it ? 'idtheft' : 'clean'; }
 function sortQuotes(qs, d){
   var k = SRC.qsort || 'price', dir = SRC.qdir || qDefDir(k);
   var key = function(q){ var v = d.vendors[q.vendor_key] || {}, u = usd(q);
@@ -272,7 +274,7 @@ function sortQuotes(qs, d){
     if (k === 'dc') return dcNum(q.dc);
     if (k === 'newest') return Date.parse(q.received_at) || 0;
     if (k === 'member') return eraiRank(v) * 1e7 + (u == null ? 9e6 : 9e6 - u);
-    if (k === 'reports') return eraiReports(v) * 1e7 + (eraiOf(v) ? 1 : 0);
+    if (k === 'reports') { var e0 = eraiOf(v) || {}; return eraiReports(v) * 1e6 + (e0.ai || 0) * 1e3 + (e0.it || 0) * 10 + (e0.found ? 1 : 0); }
     if (k === 'kind') return String(q.kind || '');
     return u == null ? (dir > 0 ? 9e9 : -9e9) : u; };
   return qs.slice().sort(function(a, b){ var x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * dir; });
@@ -287,7 +289,7 @@ function quoteSortBar(d){
   return '<div style="margin-bottom:8px">' +
     row('REGION', 'region', REGION_ORDER.map(function(r){ return [r, r]; }), cnt(function(q, v){ return regionOfQuote(q, v); })) +
     row('ERAI', 'member', [['member','Member'],['listed','Listed, not member'],['none','Not in ERAI'],['unchecked','Not checked']], cnt(function(q, v){ return qMemberKey(v); })) +
-    row('REPORTS', 'reports', [['clean','No reports'],['reported','⚠ Has reports']], cnt(function(q, v){ return eraiOf(v) && eraiOf(v).found ? (eraiReports(v) ? 'reported' : 'clean') : ''; })) +
+    row('REPORTS', 'reports', [['active','\u26A0 Alerts / disputes / bad parts'],['archived','Archived only'],['idtheft','Identity theft only'],['clean','Clean']], cnt(function(q, v){ return eraiStatus(v); })) +
     row('TYPE', 'kind', [['quote','Quote'],['no_stock','No stock'],['question','Question'],['declined','Declined'],['auto_reply','Auto reply'],['other','Other']], cnt(function(q){ return q.kind; })) +
     '<div style="display:flex;gap:6px;align-items:center"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3);min-width:62px">SEARCH</span><input id="src-qtext" value="' + esc(SRC.qf.text || '') + '" placeholder="vendor, email, DC, condition…" style="' + INP + ';max-width:240px;padding:4px 8px;font-size:11.5px"></div></div>';
 }
@@ -296,7 +298,7 @@ function qPass(q, v){
   var f = SRC.qf;
   if (f.region && regionOfQuote(q, v) !== f.region) return false;
   if (f.member && qMemberKey(v) !== f.member) return false;
-  if (f.reports) { var e = eraiOf(v); if (!e || !e.found) return false; if ((f.reports === 'reported') !== (eraiReports(v) > 0)) return false; }
+  if (f.reports && eraiStatus(v) !== f.reports) return false;
   if (f.kind && q.kind !== f.kind) return false;
   if (f.text) { var t = (q.vendor_name + ' ' + q.email + ' ' + (q.dc || '') + ' ' + (q.condition || '') + ' ' + (q.summary || '') + ' ' + (q.coo || '')).toLowerCase(); if (t.indexOf(f.text.toLowerCase()) < 0) return false; }
   return true;
@@ -312,9 +314,13 @@ function eraiCell(v){
   var e = eraiOf(v);
   if (!e) return '<span style="color:var(--text-3);font-size:10px">not checked</span>';
   if (!e.found) return '<span style="color:var(--text-3);font-size:10px">not in ERAI</span>';
-  var bad = [['A', e.a], ['D', e.d], ['RP', e.rp], ['IT', e.it], ['AI', e.ai]].filter(function(x){ return x[1] > 0; });
+  var act = [['alerts', e.a], ['disputes', e.d], ['bad parts', e.rp]].filter(function(x){ return x[1] > 0; });
+  var any = act.length || e.ai || e.it;
   return (e.member ? chip('ERAI member', 'var(--green)') : chip('listed, not member')) +
-    (bad.length ? '<div>' + chip('⚠ ' + bad.map(function(x){ return x[0] + ' ' + x[1]; }).join(' · '), 'var(--red)') + '</div>' : '<div style="font-size:10px;color:var(--green)">no reports</div>') +
+    (act.length ? '<div>' + chip('\u26A0 ' + act.map(function(x){ return x[1] + ' ' + x[0]; }).join(' \u00B7 '), 'var(--red)') + '</div>' : '') +
+    (e.ai ? '<div>' + chip(e.ai + ' archived', 'var(--orange)') + '</div>' : '') +
+    (e.it ? '<div title="Someone has posed as this company \u2014 confirm you are dealing with the real one">' + chip(e.it + ' identity theft', 'var(--gold)') + '</div>' : '') +
+    (!any ? '<div style="font-size:10px;color:var(--green)">no reports</div>' : '') +
     '<div style="font-size:9.5px;color:var(--text-3)">' + esc(e.company || '') + (e.city ? ', ' + esc(e.city) : '') + '</div>';
 }
 

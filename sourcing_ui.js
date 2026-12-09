@@ -389,7 +389,7 @@ function eraiCell(v){
 function qQuestions(q){
   var qs = q.questions || [];
   if (!qs.length) return q.kind === 'question' ? '<div style="margin-bottom:5px;padding:6px 8px;border:1px solid var(--gold);border-radius:6px;color:var(--text)"><b>\u2753 Their question:</b> see their email below</div>' : '';
-  return '<div style="margin-bottom:5px;padding:6px 8px;border:1px solid var(--gold);border-radius:6px;background:rgba(212,170,60,.08)"><div style="font-family:var(--mono);font-size:9.5px;color:var(--gold);margin-bottom:3px">\u2753 THEY ASK</div>' +
+  return '<div style="margin-bottom:5px;padding:6px 8px;border:1px solid var(--gold);border-radius:6px;background:rgba(212,170,60,.08)"><div style="font-family:var(--mono);font-size:10.5px;font-weight:700;color:var(--gold);margin-bottom:3px">\u2753 THEIR QUESTIONS \u2014 answer with \u2709 Reply</div>' +
     qs.map(function(x){ return '<div style="color:var(--text);font-size:11.5px;margin:2px 0">\u2022 ' + esc(x) + '</div>'; }).join('') + '</div>';
 }
 function viewQuotes(d){
@@ -420,9 +420,8 @@ function viewQuotes(d){
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text);min-width:70px">' + (q.condition ? esc(q.condition) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text);min-width:70px">' + (q.packaging ? esc(q.packaging) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top">' + (function(t){ return '<span title="' + esc(TARIFF_LABEL[t]) + ' \u2014 estimate from COO; confirm HTS duty before buying">' + chip(t === 'check' ? 'check COO' : t, TARIFF_COLOR[t]) + '</span>'; })(tariffOf(q, v)) + '</td>' +
-      '<td style="padding:8px 6px;vertical-align:top;font-size:11px;min-width:200px">' + (qQuestions(q) || '<span style="color:var(--text-3);font-size:10px">\u2014</span>') + '</td>' +
       '</tr><tr style="' + (q.status === 'hidden' ? 'opacity:.45;' : '') + (isAward ? 'background:var(--green-bg);' : '') + '">' +
-      '<td colspan="11" style="padding:0 6px 10px 6px;vertical-align:top;font-size:11.5px;color:var(--text-2)"><span style="font-family:var(--mono);font-size:9.5px;color:var(--text-3)">AI READ \u00b7 ' + esc(String(q.kind || '').replace('_', ' ').toUpperCase()) + '</span> ' + esc(q.summary || '') + '<div>' + riskChip(q.risk) + (q.flags || []).map(function(f){ return chip(f, 'var(--orange)'); }).join('') + (q.condition ? chip(q.condition) : '') + (q.coo ? chip('COO ' + q.coo) : '') + (q.terms ? chip(q.terms) : '') + (q.has_attachment ? chip('📎 attachment') : '') + '</div>' +
+      '<td colspan="10" style="padding:0 6px 10px 6px;vertical-align:top;font-size:11.5px;color:var(--text-2)">' + qQuestions(q) + '<span style="font-family:var(--mono);font-size:9.5px;color:var(--text-3)">AI READ \u00b7 ' + esc(String(q.kind || '').replace('_', ' ').toUpperCase()) + '</span> ' + esc(q.summary || '') + '<div>' + riskChip(q.risk) + (q.flags || []).map(function(f){ return chip(f, 'var(--orange)'); }).join('') + (q.condition ? chip(q.condition) : '') + (q.coo ? chip('COO ' + q.coo) : '') + (q.terms ? chip(q.terms) : '') + (q.has_attachment ? chip('📎 attachment') : '') + '</div>' +
         '<details style="margin-top:4px"><summary style="font-size:10px;color:var(--text-3);cursor:pointer">their email</summary><div style="white-space:pre-wrap;font-size:11px;color:var(--text-2);margin-top:4px;max-height:220px;overflow:auto">' + esc(q.excerpt || '') + '</div></details></td>' +
       '<td colspan="5" style="padding:0 6px 10px 6px;vertical-align:top;white-space:nowrap">' +
         (q.kind === 'quote' ? (isAward ? chip('AWARDED', 'var(--green)') : btn('Award', 'data-src="award" data-q="' + q.id + '"', 'good')) + '<br>' : '') +
@@ -435,7 +434,7 @@ function viewQuotes(d){
   var hidden = d.quotes.filter(function(q){ return q.status === 'hidden'; }).length;
   return card(h3('Replies (' + d.quotes.length + ')', hidden ? btn(SRC.showHidden ? 'Hide hidden' : 'Show ' + hidden + ' hidden', 'data-src="toggleHidden"') : '') +
     quoteSortBar(d) +
-    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left">' + qTh('VENDOR','vendor',null,'newest','NEWEST') + qTh('REGION','region') + qTh('SUPPLIER AGE','age') + qTh('ERAI MEMBER','member') + qTh('ERAI REPORTS','reports') + qTh('MPN QUOTED','mpn') + qTh('PRICE','price','right') + qTh('QTY','qty') + qTh('MOQ','moq') + qTh('DC','dc') + qTh('COO','coo') + qTh('LT','lt') + qTh('COND','cond') + qTh('PKG','pkg') + qTh('TARIFF RISK','tariff') + qTh('THEIR QUESTIONS','questions') + '</tr>' + rows + '</table></div>');
+    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left">' + qTh('VENDOR','vendor',null,'newest','NEWEST') + qTh('REGION','region') + qTh('SUPPLIER AGE','age') + qTh('ERAI MEMBER','member') + qTh('ERAI REPORTS','reports') + qTh('MPN QUOTED','mpn') + qTh('PRICE','price','right') + qTh('QTY','qty') + qTh('MOQ','moq') + qTh('DC','dc') + qTh('COO','coo') + qTh('LT','lt') + qTh('COND','cond') + qTh('PKG','pkg') + qTh('TARIFF RISK','tariff') + '</tr>' + rows + '</table></div>');
 }
 
 function viewSends(d){

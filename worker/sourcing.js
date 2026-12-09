@@ -45,6 +45,9 @@ const SCHEMA = [
      type TEXT, value REAL, note TEXT, by_email TEXT, at TEXT)`,
   `CREATE INDEX IF NOT EXISTS idx_src_events_vendor ON src_events (vendor_key)`,
   `CREATE TABLE IF NOT EXISTS src_state (k TEXT PRIMARY KEY, v TEXT)`,
+  // ERAI company lookup per vendor (filled from John's logged-in ERAI session; ERAI has no API for us)
+  `CREATE TABLE IF NOT EXISTS src_erai (vendor_key TEXT PRIMARY KEY, company TEXT, city TEXT, member INTEGER, a INTEGER, d INTEGER, rp INTEGER, it INTEGER, ai INTEGER,
+     found INTEGER, query TEXT, checked_at TEXT)`,
 ];
 let _schemaOk = false;
 async function ensureSchema(env) {
@@ -127,6 +130,9 @@ async function vendorStats(env, keys) {
     for (const r of quotes.results || []) Object.assign(out[r.vendor_key], { quotes: r.quotes || 0, nostock: r.nostock || 0, risk: r.risk });
     for (const r of wins.results || []) out[r.vendor_key].wins = r.n;
     for (const r of ev.results || []) Object.assign(out[r.vendor_key], { up: r.up || 0, down: r.down || 0, quality: r.quality || 0, pos: r.pos || 0 });
+    const er = await env.DB.prepare(`SELECT * FROM src_erai WHERE vendor_key IN (${qs})`).bind(...part).all();
+    for (const r of er.results || []) out[r.vendor_key].erai = { found: !!r.found, company: r.company, city: r.city, member: !!r.member,
+      a: r.a || 0, d: r.d || 0, rp: r.rp || 0, it: r.it || 0, ai: r.ai || 0, reports: (r.a || 0) + (r.d || 0) + (r.rp || 0) + (r.it || 0) + (r.ai || 0), checked_at: r.checked_at };
     for (const r of v.results || []) Object.assign(out[r.vendor_key], { name: r.name, country: r.country, tag: r.tag, tag_reason: r.tag_reason, ai_summary: r.ai_summary });
   }
   return out;
@@ -750,6 +756,13 @@ export async function handleSourcing(request, env, session, url, json) {
       return json({ contacts: out, ics: icsOut.emails || {}, ics_error: icsOut.error || null, pending: (pr.pending || []).length });
     }
     if (p === '/sync' && m === 'POST') { const b = await body(); return json(await syncReplies(env, { days: +b.days || 21, max: Math.min(40, +b.max || 25), q: by === 'automation@intransittech.com' && b.q ? String(b.q) : null })); }
+    if (p === '/erai' && m === 'POST') {   // bulk upsert of ERAI company lookups: {rows:[{vendor_key, found, company, city, member, a, d, rp, it, ai, query}]}
+      const rows = ((await body()).rows || []).slice(0, 200);
+      const st = rows.filter(r => r.vendor_key).map(r => env.DB.prepare(`INSERT OR REPLACE INTO src_erai (vendor_key, company, city, member, a, d, rp, it, ai, found, query, checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(String(r.vendor_key).toLowerCase(), clip(r.company, 120), clip(r.city, 60), r.member ? 1 : 0, +r.a || 0, +r.d || 0, +r.rp || 0, +r.it || 0, +r.ai || 0, r.found ? 1 : 0, clip(r.query, 80), nowIso()));
+      if (st.length) await env.DB.batch(st);
+      return json({ ok: true, saved: st.length });
+    }
     if (p === '/vendors' && m === 'GET') return json(await listVendors(env, { tag: url.searchParams.get('tag'), search: url.searchParams.get('q') }));
     if (p === '/vendor' && m === 'GET') return json(await getVendor(env, (url.searchParams.get('key') || '').toLowerCase()));
     if (p === '/vendor/tag' && m === 'POST') return json(await tagVendor(env, await body(), by));

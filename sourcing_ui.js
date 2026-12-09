@@ -241,7 +241,11 @@ function quoteCountry(q, v){
 }
 function regionOfQuote(q, v){ var c = quoteCountry(q, v); return REGION_OF[c] || (c ? 'Other' : 'Unknown'); }
 function dcNum(dc){ var m = String(dc || '').match(/(\d{2,4})/); if (!m) return 0; var n = +m[1]; return n < 100 ? 2000 + n : n > 2100 ? +String(n).slice(0, 2) + 2000 : n; }
-function qDefDir(k){ return (k === 'region' || k === 'vendor' || k === 'price') ? 1 : -1; }
+function qDefDir(k){ return (k === 'region' || k === 'vendor' || k === 'price' || k === 'kind') ? 1 : -1; }
+// ERAI: 2 = member, 1 = listed (not a member), 0 = not found / not checked
+function eraiOf(v){ return (v && v.erai) || null; }
+function eraiRank(v){ var e = eraiOf(v); return !e || !e.found ? 0 : e.member ? 2 : 1; }
+function eraiReports(v){ var e = eraiOf(v); return e && e.found ? e.reports || 0 : 0; }
 function sortQuotes(qs, d){
   var k = SRC.qsort || 'price', dir = SRC.qdir || qDefDir(k);
   var key = function(q){ var v = d.vendors[q.vendor_key] || {}, u = usd(q);
@@ -250,23 +254,56 @@ function sortQuotes(qs, d){
     if (k === 'qty') return +q.qty || 0;
     if (k === 'dc') return dcNum(q.dc);
     if (k === 'newest') return Date.parse(q.received_at) || 0;
+    if (k === 'member') return eraiRank(v) * 1e7 + (u == null ? 9e6 : 9e6 - u);
+    if (k === 'reports') return eraiReports(v) * 1e7 + (eraiOf(v) ? 1 : 0);
+    if (k === 'kind') return String(q.kind || '');
     return u == null ? (dir > 0 ? 9e9 : -9e9) : u; };
   return qs.slice().sort(function(a, b){ var x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * dir; });
 }
 function quoteSortBar(d){
-  var k = SRC.qsort || 'price', dir = SRC.qdir || qDefDir(k);
   var pill = function(on, label, attrs){ return '<button ' + attrs + ' style="font-family:var(--mono);font-size:10px;padding:4px 9px;border-radius:var(--r2);cursor:pointer;border:1px solid ' + (on ? 'var(--blue-b)' : 'var(--border-hi)') + ';background:' + (on ? 'var(--blue-glow)' : 'transparent') + ';color:' + (on ? 'var(--text)' : 'var(--text-2)') + '">' + label + '</button>'; };
-  var S = [['price','Price'],['region','Region'],['vendor','Vendor A-Z'],['qty','Qty'],['dc','Date code'],['newest','Newest']];
-  var counts = {}; d.quotes.forEach(function(q){ if (q.status !== 'active' && !SRC.showHidden) return; var r = regionOfQuote(q, d.vendors[q.vendor_key] || {}); counts[r] = (counts[r] || 0) + 1; });
-  return '<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:6px"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3)">SORT BY</span>' +
-    S.map(function(x){ var on = k === x[0]; return pill(on, x[1] + (on ? (dir > 0 ? ' ▲' : ' ▼') : ''), 'data-src="qsort" data-k="' + x[0] + '"'); }).join('') + '</div>' +
-    '<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3)">REGION</span>' +
-    pill(!SRC.qregion, 'All', 'data-src="qregion" data-k=""') +
-    REGION_ORDER.filter(function(r){ return counts[r]; }).map(function(r){ return pill(SRC.qregion === r, esc(r) + ' (' + counts[r] + ')', 'data-src="qregion" data-k="' + esc(r) + '"'); }).join('') + '</div>';
+  var vis = d.quotes.filter(function(q){ return q.status === 'active' || SRC.showHidden; });
+  var cnt = function(fn){ var c = {}; vis.forEach(function(q){ var x = fn(q, d.vendors[q.vendor_key] || {}); c[x] = (c[x] || 0) + 1; }); return c; };
+  var row = function(label, key, opts, counts){ return '<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:5px"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3);min-width:62px">' + label + '</span>' +
+    pill(!SRC.qf[key], 'All', 'data-src="qf" data-f="' + key + '" data-k=""') +
+    opts.filter(function(o){ return counts[o[0]]; }).map(function(o){ return pill(SRC.qf[key] === o[0], esc(o[1]) + ' (' + counts[o[0]] + ')', 'data-src="qf" data-f="' + key + '" data-k="' + esc(o[0]) + '"'); }).join('') + '</div>'; };
+  return '<div style="margin-bottom:8px">' +
+    row('REGION', 'region', REGION_ORDER.map(function(r){ return [r, r]; }), cnt(function(q, v){ return regionOfQuote(q, v); })) +
+    row('ERAI', 'member', [['member','Member'],['listed','Listed, not member'],['none','Not in ERAI'],['unchecked','Not checked']], cnt(function(q, v){ return qMemberKey(v); })) +
+    row('REPORTS', 'reports', [['clean','No reports'],['reported','⚠ Has reports']], cnt(function(q, v){ return eraiOf(v) && eraiOf(v).found ? (eraiReports(v) ? 'reported' : 'clean') : ''; })) +
+    row('TYPE', 'kind', [['quote','Quote'],['no_stock','No stock'],['question','Question'],['declined','Declined'],['auto_reply','Auto reply'],['other','Other']], cnt(function(q){ return q.kind; })) +
+    '<div style="display:flex;gap:6px;align-items:center"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3);min-width:62px">SEARCH</span><input id="src-qtext" value="' + esc(SRC.qf.text || '') + '" placeholder="vendor, email, DC, condition…" style="' + INP + ';max-width:240px;padding:4px 8px;font-size:11.5px"></div></div>';
+}
+function qMemberKey(v){ var e = eraiOf(v); return !e ? 'unchecked' : !e.found ? 'none' : e.member ? 'member' : 'listed'; }
+function qPass(q, v){
+  var f = SRC.qf;
+  if (f.region && regionOfQuote(q, v) !== f.region) return false;
+  if (f.member && qMemberKey(v) !== f.member) return false;
+  if (f.reports) { var e = eraiOf(v); if (!e || !e.found) return false; if ((f.reports === 'reported') !== (eraiReports(v) > 0)) return false; }
+  if (f.kind && q.kind !== f.kind) return false;
+  if (f.text) { var t = (q.vendor_name + ' ' + q.email + ' ' + (q.dc || '') + ' ' + (q.condition || '') + ' ' + (q.summary || '') + ' ' + (q.coo || '')).toLowerCase(); if (t.indexOf(f.text.toLowerCase()) < 0) return false; }
+  return true;
+}
+function qSortLink(label, key){
+  var k = SRC.qsort || 'price', on = k === key, dir = SRC.qdir || qDefDir(k);
+  return '<span data-src="qsort" data-k="' + key + '" title="Sort by ' + label + '" style="cursor:pointer;user-select:none;white-space:nowrap;' + (on ? 'color:var(--text)' : '') + '">' + label + (on ? (dir > 0 ? ' \u25B2' : ' \u25BC') : ' \u21C5') + '</span>';
+}
+function qTh(label, key, align, key2, label2){
+  return '<th style="padding:4px 6px;' + (align ? 'text-align:' + align + ';' : '') + '">' + qSortLink(label, key) + (key2 ? '<div style="margin-top:2px">' + qSortLink(label2, key2) + '</div>' : '') + '</th>';
+}
+function eraiCell(v){
+  var e = eraiOf(v);
+  if (!e) return '<span style="color:var(--text-3);font-size:10px">not checked</span>';
+  if (!e.found) return '<span style="color:var(--text-3);font-size:10px">not in ERAI</span>';
+  var bad = [['A', e.a], ['D', e.d], ['RP', e.rp], ['IT', e.it], ['AI', e.ai]].filter(function(x){ return x[1] > 0; });
+  return (e.member ? chip('ERAI member', 'var(--green)') : chip('listed, not member')) +
+    (bad.length ? '<div>' + chip('⚠ ' + bad.map(function(x){ return x[0] + ' ' + x[1]; }).join(' · '), 'var(--red)') + '</div>' : '<div style="font-size:10px;color:var(--green)">no reports</div>') +
+    '<div style="font-size:9.5px;color:var(--text-3)">' + esc(e.company || '') + (e.city ? ', ' + esc(e.city) : '') + '</div>';
 }
 
 function viewQuotes(d){
-  var qs = d.quotes.filter(function(q){ return (q.status === 'active' || SRC.showHidden) && (!SRC.qregion || regionOfQuote(q, d.vendors[q.vendor_key] || {}) === SRC.qregion); });
+  SRC.qf = SRC.qf || {};
+  var qs = d.quotes.filter(function(q){ return (q.status === 'active' || SRC.showHidden) && qPass(q, d.vendors[q.vendor_key] || {}); });
   qs = sortQuotes(qs, d);
   if (!d.quotes.length) return d.sends.length ? card(h3('Replies') + '<div style="font-size:12px;color:var(--text-3)">No replies yet. Replies to sourcing@ are pulled in every 10 minutes (or click ↻ Sync replies).</div>') : '';
   var tgt = d.rfq.target;
@@ -277,7 +314,9 @@ function viewQuotes(d){
       (q.risk >= 70 || v.tag === 'blacklist' ? '<div style="font-size:10px;color:var(--red)">⚠ suspicious</div>' :
         tgt && u ? '<div style="font-size:10px;color:' + (u <= tgt ? 'var(--green)' : 'var(--orange)') + '">' + (u <= tgt ? '≤ target' : '+' + Math.round((u/tgt-1)*100) + '%') + '</div>' : '') : '<span style="color:var(--text-3)">' + esc(q.kind.replace('_',' ')) + '</span>';
     return '<tr style="border-top:1px solid var(--border);' + (q.status === 'hidden' ? 'opacity:.45;' : '') + (isAward ? 'background:var(--green-bg);' : '') + '">' +
-      '<td style="padding:8px 6px;vertical-align:top;min-width:150px"><div style="color:var(--text);font-weight:600;cursor:pointer" data-src="vendor" data-k="' + esc(q.vendor_key) + '">' + esc(q.vendor_name) + (v.tag === 'preferred' ? ' ★' : v.tag === 'blacklist' ? ' ⛔' : '') + '</div><div style="font-size:10px;color:var(--text-3)">' + esc(q.email) + '<br><b style="color:var(--text-2)">' + esc(regionOfQuote(q, v)) + (quoteCountry(q, v) ? ' · ' + esc(quoteCountry(q, v)) : '') + '</b> · ' + ago(q.received_at) + (v.sent ? ' · ' + v.replied + '/' + v.sent + ' replies' : '') + (v.wins ? ' · ' + v.wins + ' won' : '') + '</div></td>' +
+      '<td style="padding:8px 6px;vertical-align:top;min-width:150px"><div style="color:var(--text);font-weight:600;cursor:pointer" data-src="vendor" data-k="' + esc(q.vendor_key) + '">' + esc(q.vendor_name) + (v.tag === 'preferred' ? ' ★' : v.tag === 'blacklist' ? ' ⛔' : '') + '</div><div style="font-size:10px;color:var(--text-3)">' + esc(q.email) + '<br>' + ago(q.received_at) + (v.sent ? ' · ' + v.replied + '/' + v.sent + ' replies' : '') + (v.wins ? ' · ' + v.wins + ' won' : '') + '</div></td>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11px;color:var(--text-2);white-space:nowrap">' + esc(regionOfQuote(q, v)) + (quoteCountry(q, v) ? '<div style="font-size:10px;color:var(--text-3)">' + esc(quoteCountry(q, v)) + '</div>' : '') + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;min-width:120px">' + eraiCell(v) + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;text-align:right">' + px + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text-2)">' + fmtN(q.qty) + (q.moq ? '<div style="font-size:10px">MOQ ' + fmtN(q.moq) + '</div>' : '') + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text-2)">' + esc(q.dc || '—') + '<div style="font-size:10px">' + esc(q.lead_time || '') + '</div></td>' +
@@ -293,7 +332,7 @@ function viewQuotes(d){
   var hidden = d.quotes.filter(function(q){ return q.status === 'hidden'; }).length;
   return card(h3('Replies (' + d.quotes.length + ')', hidden ? btn(SRC.showHidden ? 'Hide hidden' : 'Show ' + hidden + ' hidden', 'data-src="toggleHidden"') : '') +
     quoteSortBar(d) +
-    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left"><th style="padding:4px 6px">VENDOR</th><th style="text-align:right;padding:4px 6px">PRICE</th><th>QTY</th><th>DC / LEAD</th><th>AI READ</th><th></th></tr>' + rows + '</table></div>');
+    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left">' + qTh('VENDOR','vendor',null,'newest','NEWEST') + qTh('REGION','region') + qTh('ERAI','member',null,'reports','\u26A0 REPORTS') + qTh('PRICE','price','right') + qTh('QTY','qty') + qTh('DC / LEAD','dc') + qTh('AI READ / TYPE','kind') + '<th></th></tr>' + rows + '</table></div>');
 }
 
 function viewSends(d){
@@ -667,6 +706,7 @@ function ensureClick(){
     var t = ev.target; if (!t || ev.key !== 'Enter') return;
     if (t.id === 'src-q') { SRC.q = t.value.trim(); SRC.loadedList = false; loadList(); }
     if (t.id === 'src-vq') { SRC.vq = t.value.trim(); loadVendors(); }
+    if (t.id === 'src-qtext') { SRC.qf = SRC.qf || {}; SRC.qf.text = t.value.trim(); rerender(); var e3 = document.getElementById('src-qtext'); if (e3) { e3.focus(); e3.setSelectionRange(e3.value.length, e3.value.length); } }
     if (t.id === 'src-sq') { SRC.flt.q = t.value.trim(); readCompose(); rerender(); var e2 = document.getElementById('src-sq'); if (e2) { e2.focus(); e2.setSelectionRange(e2.value.length, e2.value.length); } }
   });
   document.addEventListener('click', async function(ev){
@@ -717,7 +757,7 @@ function ensureClick(){
       else if (a === 'award') { if (!confirm('Mark this quote as the winner? (logs a PO for the vendor\'s scorecard)')) return; SRC.cur = await api('/rfq/' + SRC.cur.rfq.id, 'PATCH', { award_quote_id:+b.dataset.q }); toast('Awarded', 'success'); rerender(); }
       else if (a === 'hideq') { SRC.cur = await api('/rfq/' + SRC.cur.rfq.id + '/quote', 'PATCH', { quote_id:+b.dataset.q, status:b.dataset.st }); rerender(); }
       else if (a === 'qsort') { if ((SRC.qsort || 'price') === k) SRC.qdir = -(SRC.qdir || qDefDir(k)); else { SRC.qsort = k; SRC.qdir = qDefDir(k); } rerender(); }
-      else if (a === 'qregion') { SRC.qregion = k || null; rerender(); }
+      else if (a === 'qf') { SRC.qf = SRC.qf || {}; SRC.qf[b.dataset.f] = k || null; rerender(); }
       else if (a === 'toggleHidden') { SRC.showHidden = !SRC.showHidden; rerender(); }
       else if (a === 'rate') { var note = prompt(+b.dataset.v > 0 ? 'What went well? (optional)' : 'What went wrong? (optional)') ; if (note === null) return; await api('/vendor/event', 'POST', { vendor_key:k, type:'rating', value:+b.dataset.v, note:note, rfq_id:SRC.cur && SRC.cur.rfq.id, quote_id:+b.dataset.q }); toast('Saved to vendor scorecard', 'success'); await refreshCur(); }
       else if (a === 'draft') {

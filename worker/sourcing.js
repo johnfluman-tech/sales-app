@@ -18,7 +18,7 @@ const ANTHROPIC_API = 'https://api.anthropic.com/v1/messages';
 const MODEL_FAST = 'claude-haiku-5-5';     // reply extraction, input parsing — high volume, cheap
 const MODEL_SMART = 'claude-sonnet-5-5';   // best-option analysis, vendor summaries — low volume
 const CODE_BASE = 1000;                    // rfq id 1 → S1001
-const FREE_MAIL = /^(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|aol|icloud|me|mac|qq|126|163|139|188|sina|sohu|yeah|foxmail|aliyun|tom|21cn|hotmail\.co|naver|daum|hanmail|rediffmail|mail|gmx|protonmail|proton|zoho)\./i;
+const FREE_MAIL = /^(?:vip\.)?(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|aol|icloud|me|mac|qq|126|163|139|188|sina|sohu|yeah|foxmail|aliyun|tom|21cn|hotmail\.co|naver|daum|hanmail|rediffmail|mail|gmx|protonmail|proton|zoho)\./i;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS src_rfqs (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE, created_by TEXT, created_at TEXT,
@@ -141,10 +141,14 @@ async function vendorStats(env, keys) {
       reports: (r.a || 0) + (r.d || 0) + (r.rp || 0), archived: r.ai || 0, how: r.query || '', checked_at: r.checked_at };
     for (const r of v.results || []) Object.assign(out[r.vendor_key], { name: r.name, country: r.country, tag: r.tag, tag_reason: r.tag_reason, ai_summary: r.ai_summary, est_year: r.est_year || null, nc_year: r.nc_year || null });
     const nameKeys = {};
+    const qn = await env.DB.prepare(`SELECT vendor_key, vendor_name FROM src_quotes WHERE vendor_key IN (${qs}) GROUP BY vendor_key, vendor_name`).bind(...part).all();
+    for (const r of qn.results || []) { const nk = normCo(r.vendor_name || ''); if (nk && nk.length >= 5 && !String(r.vendor_name).includes('@')) nameKeys['name:' + nk] = nameKeys['name:' + nk] || r.vendor_key; }
     for (const k of part) { const nk = normCo(out[k].name || ''); if (nk && nk.length >= 4) nameKeys['name:' + nk] = k; }
     const pk = part.concat(Object.keys(nameKeys));
-    const ph = await env.DB.prepare(`SELECT * FROM src_po_hist WHERE vkey IN (${pk.map(() => '?').join(',')})`).bind(...pk).all().catch(() => ({ results: [] }));
-    for (const r of ph.results || []) {
+    const phRows = [];
+    for (let j = 0; j < pk.length; j += 90) { const ch = pk.slice(j, j + 90); const ph = await env.DB.prepare(`SELECT * FROM src_po_hist WHERE vkey IN (${ch.map(() => '?').join(',')})`).bind(...ch).all(); phRows.push(...(ph.results || [])); }
+    phRows.sort((x, y) => String(x.vkey).startsWith('name:') - String(y.vkey).startsWith('name:'));   // domain matches first
+    for (const r of phRows) {
       const k = out[r.vkey] ? r.vkey : nameKeys[r.vkey]; if (!k) continue;
       if (out[k].po_hist && String(r.vkey).startsWith('name:')) continue;   // a domain match beats a name match
       out[k].po_hist = { pos: r.pos, total: r.total, first: r.first_po, last: r.last_po, last_num: r.last_po_num, crm_name: r.crm_name, by_name: String(r.vkey).startsWith('name:') };

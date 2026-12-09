@@ -258,7 +258,30 @@ function quoteCountry(q, v){
 }
 function regionOfQuote(q, v){ var c = quoteCountry(q, v); return REGION_OF[c] || (c ? 'Other' : 'Unknown'); }
 function dcNum(dc){ var m = String(dc || '').match(/(\d{2,4})/); if (!m) return 0; var n = +m[1]; return n < 100 ? 2000 + n : n > 2100 ? +String(n).slice(0, 2) + 2000 : n; }
-function qDefDir(k){ return (k === 'region' || k === 'vendor' || k === 'price' || k === 'kind') ? 1 : -1; }
+// COO (country of origin = where the part was MADE, not where the seller sits) and an estimated US tariff risk.
+// China-origin semiconductors carry Section 301 duties on top of other tariffs, so CN = high. Not stated + China/HK seller = ask.
+var COO_MAP = { 'china':'CN', 'prc':'CN', 'cn':'CN', 'malaysia':'MY', 'my':'MY', 'philippines':'PH', 'ph':'PH', 'taiwan':'TW', 'tw':'TW', 'thailand':'TH', 'th':'TH',
+  'usa':'US', 'us':'US', 'united states':'US', 'japan':'JP', 'jp':'JP', 'korea':'KR', 'kr':'KR', 'vietnam':'VN', 'vn':'VN', 'singapore':'SG', 'sg':'SG', 'mexico':'MX', 'mx':'MX',
+  'germany':'DE', 'de':'DE', 'ireland':'IE', 'ie':'IE', 'india':'IN', 'indonesia':'ID', 'israel':'IL', 'hong kong':'HK', 'hk':'HK', 'costa rica':'CR', 'cr':'CR', 'france':'FR', 'italy':'IT', 'uk':'GB', 'united kingdom':'GB', 'canada':'CA', 'ca':'CA' };
+function cooOf(q){
+  var c = String(q.coo || '').trim().toLowerCase().replace(/^made in\s+/, '').replace(/[.\s]+$/, '');
+  if (!c || /^(n\/?a|unknown|-|tbd|none)$/.test(c)) return '';
+  if (COO_MAP[c]) return COO_MAP[c];
+  for (var k in COO_MAP) if (k.length > 3 && c.indexOf(k) >= 0) return COO_MAP[k];
+  return c.toUpperCase().slice(0, 12);
+}
+function tariffOf(q, v){
+  var c = cooOf(q);
+  if (c === 'CN') return 'high';
+  if (c) return 'low';
+  var sc = quoteCountry(q, v);
+  return (sc === 'CN' || sc === 'HK') ? 'check' : 'unknown';
+}
+var TARIFF_LABEL = { high:'High — China origin', check:'Check — COO not stated (China/HK seller)', low:'Low — non-China origin', unknown:'Unknown' };
+var TARIFF_COLOR = { high:'var(--red)', check:'var(--gold)', low:'var(--green)', unknown:'var(--text-3)' };
+var TARIFF_RANK = { high:3, check:2, unknown:1, low:0 };
+function qDefDir(k){ return (k === 'region' || k === 'vendor' || k === 'price' || k === 'kind' || k === 'coo' || k === 'mpn' || k === 'lt') ? 1 : -1; }
+function mpnKeyUi(x){ return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
 // ERAI: 2 = member, 1 = listed (not a member), 0 = not found / not checked
 function eraiOf(v){ return (v && v.erai) || null; }
 function eraiRank(v){ var e = eraiOf(v); return !e || !e.found ? 0 : e.member ? 2 : 1; }
@@ -276,6 +299,10 @@ function sortQuotes(qs, d){
     if (k === 'member') return eraiRank(v) * 1e7 + (u == null ? 9e6 : 9e6 - u);
     if (k === 'reports') { var e0 = eraiOf(v) || {}; return eraiReports(v) * 1e6 + (e0.ai || 0) * 1e3 + (e0.it || 0) * 10 + (e0.found ? 1 : 0); }
     if (k === 'kind') return String(q.kind || '');
+    if (k === 'coo') return cooOf(q) || '~';
+    if (k === 'mpn') return String(q.mpn || '').toUpperCase();
+    if (k === 'lt') return q.lead_days != null ? +q.lead_days : 9999;
+    if (k === 'tariff') return TARIFF_RANK[tariffOf(q, v)] * 1e7 + (u == null ? 9e6 : u);
     return u == null ? (dir > 0 ? 9e9 : -9e9) : u; };
   return qs.slice().sort(function(a, b){ var x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * dir; });
 }
@@ -290,6 +317,8 @@ function quoteSortBar(d){
     row('REGION', 'region', REGION_ORDER.map(function(r){ return [r, r]; }), cnt(function(q, v){ return regionOfQuote(q, v); })) +
     row('ERAI', 'member', [['member','Member'],['listed','Listed, not member'],['none','Not in ERAI'],['unchecked','Not checked']], cnt(function(q, v){ return qMemberKey(v); })) +
     row('REPORTS', 'reports', [['active','\u26A0 Alerts / disputes / bad parts'],['archived','Archived only'],['idtheft','Identity theft only'],['clean','Clean']], cnt(function(q, v){ return eraiStatus(v); })) +
+    row('COO', 'coo', Object.keys(cnt(function(q){ return cooOf(q) || 'not stated'; })).sort().map(function(c){ return [c, c]; }), cnt(function(q){ return cooOf(q) || 'not stated'; })) +
+    row('TARIFF', 'tariff', [['high', TARIFF_LABEL.high], ['check', TARIFF_LABEL.check], ['low', TARIFF_LABEL.low], ['unknown', TARIFF_LABEL.unknown]], cnt(function(q, v){ return tariffOf(q, v); })) +
     row('TYPE', 'kind', [['quote','Quote'],['no_stock','No stock'],['question','Question'],['declined','Declined'],['auto_reply','Auto reply'],['other','Other']], cnt(function(q){ return q.kind; })) +
     '<div style="display:flex;gap:6px;align-items:center"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3);min-width:62px">SEARCH</span><input id="src-qtext" value="' + esc(SRC.qf.text || '') + '" placeholder="vendor, email, DC, condition…" style="' + INP + ';max-width:240px;padding:4px 8px;font-size:11.5px"></div></div>';
 }
@@ -300,6 +329,8 @@ function qPass(q, v){
   if (f.member && qMemberKey(v) !== f.member) return false;
   if (f.reports && eraiStatus(v) !== f.reports) return false;
   if (f.kind && q.kind !== f.kind) return false;
+  if (f.coo && (cooOf(q) || 'not stated') !== f.coo) return false;
+  if (f.tariff && tariffOf(q, v) !== f.tariff) return false;
   if (f.text) { var t = (q.vendor_name + ' ' + q.email + ' ' + (q.dc || '') + ' ' + (q.condition || '') + ' ' + (q.summary || '') + ' ' + (q.coo || '')).toLowerCase(); if (t.indexOf(f.text.toLowerCase()) < 0) return false; }
   return true;
 }
@@ -313,7 +344,7 @@ function qTh(label, key, align, key2, label2){
 function eraiCell(v){
   var e = eraiOf(v);
   if (!e) return '<span style="color:var(--text-3);font-size:10px">not checked</span>';
-  if (!e.found) return '<span style="color:var(--text-3);font-size:10px">not in ERAI</span>';
+  if (!e.found) return /^unsure/.test(e.how || '') ? '<span style="color:var(--gold);font-size:10px">ERAI: similar names \u2014 check</span>' : '<span style="color:var(--text-3);font-size:10px">not in ERAI</span>';
   var act = [['alerts', e.a], ['disputes', e.d], ['bad parts', e.rp]].filter(function(x){ return x[1] > 0; });
   var any = act.length || e.ai || e.it;
   return (e.member ? chip('ERAI member', 'var(--green)') : chip('listed, not member')) +
@@ -321,9 +352,15 @@ function eraiCell(v){
     (e.ai ? '<div>' + chip(e.ai + ' archived', 'var(--orange)') + '</div>' : '') +
     (e.it ? '<div title="Someone has posed as this company \u2014 confirm you are dealing with the real one">' + chip(e.it + ' identity theft', 'var(--gold)') + '</div>' : '') +
     (!any ? '<div style="font-size:10px;color:var(--green)">no reports</div>' : '') +
-    '<div style="font-size:9.5px;color:var(--text-3)">' + esc(e.company || '') + (e.city ? ', ' + esc(e.city) : '') + '</div>';
+    '<div style="font-size:9.5px;color:var(--text-3)">' + esc(e.company || '') + (e.city ? ', ' + esc(e.city) : '') + (/^name/.test(e.how || '') ? ' <span style="color:var(--gold)">(matched by name \u2014 verify)</span>' : '') + '</div>';
 }
 
+function qQuestions(q){
+  var qs = q.questions || [];
+  if (!qs.length) return q.kind === 'question' ? '<div style="margin-bottom:5px;padding:6px 8px;border:1px solid var(--gold);border-radius:6px;color:var(--text)"><b>\u2753 Their question:</b> see their email below</div>' : '';
+  return '<div style="margin-bottom:5px;padding:6px 8px;border:1px solid var(--gold);border-radius:6px;background:rgba(212,170,60,.08)"><div style="font-family:var(--mono);font-size:9.5px;color:var(--gold);margin-bottom:3px">\u2753 THEY ASK</div>' +
+    qs.map(function(x){ return '<div style="color:var(--text);font-size:11.5px;margin:2px 0">\u2022 ' + esc(x) + '</div>'; }).join('') + '</div>';
+}
 function viewQuotes(d){
   SRC.qf = SRC.qf || {};
   var qs = d.quotes.filter(function(q){ return (q.status === 'active' || SRC.showHidden) && qPass(q, d.vendors[q.vendor_key] || {}); });
@@ -335,19 +372,24 @@ function viewQuotes(d){
     var isAward = d.rfq.award_quote_id === q.id;
     var px = q.price != null ? '<b style="color:var(--text);font-size:13px">' + money(q.price, q.currency) + '</b>' + (q.currency && q.currency !== 'USD' && u ? '<div style="font-size:10px;color:var(--text-3)">≈ $' + u.toFixed(2) + '</div>' : '') +
       (q.risk >= 70 || v.tag === 'blacklist' ? '<div style="font-size:10px;color:var(--red)">⚠ suspicious</div>' :
-        tgt && u ? '<div style="font-size:10px;color:' + (u <= tgt ? 'var(--green)' : 'var(--orange)') + '">' + (u <= tgt ? '≤ target' : '+' + Math.round((u/tgt-1)*100) + '%') + '</div>' : '') : '<span style="color:var(--text-3)">' + esc(q.kind.replace('_',' ')) + '</span>';
+        tgt && u ? '<div style="font-size:10px;color:' + (u <= tgt ? 'var(--green)' : 'var(--orange)') + '">' + (u <= tgt ? '≤ target' : '+' + Math.round((u/tgt-1)*100) + '%') + '</div>' : '') : (q.kind === 'question' ? '<span style="color:var(--gold);font-weight:600">\u2753 asks a question</span>' : '<span style="color:var(--text-3)">' + esc(q.kind.replace('_',' ')) + '</span>');
     return '<tr style="border-top:1px solid var(--border);' + (q.status === 'hidden' ? 'opacity:.45;' : '') + (isAward ? 'background:var(--green-bg);' : '') + '">' +
       '<td style="padding:8px 6px;vertical-align:top;min-width:150px"><div style="color:var(--text);font-weight:600;cursor:pointer" data-src="vendor" data-k="' + esc(q.vendor_key) + '">' + esc(q.vendor_name) + (v.tag === 'preferred' ? ' ★' : v.tag === 'blacklist' ? ' ⛔' : '') + '</div><div style="font-size:10px;color:var(--text-3)">' + esc(q.email) + '<br>' + ago(q.received_at) + (v.sent ? ' · ' + v.replied + '/' + v.sent + ' replies' : '') + (v.wins ? ' · ' + v.wins + ' won' : '') + '</div></td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11px;color:var(--text-2);white-space:nowrap">' + esc(regionOfQuote(q, v)) + (quoteCountry(q, v) ? '<div style="font-size:10px;color:var(--text-3)">' + esc(quoteCountry(q, v)) + '</div>' : '') + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;min-width:120px">' + eraiCell(v) + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;white-space:nowrap">' + (function(){ var qm = q.mpn || d.rfq.mpn; var same = mpnKeyUi(qm) === mpnKeyUi(d.rfq.mpn); return '<span style="color:' + (same ? 'var(--text)' : 'var(--gold)') + ';font-weight:600">' + esc(qm) + '</span>' + (same ? '' : '<div style="font-size:9.5px;color:var(--gold)">\u2260 ' + esc(d.rfq.mpn) + '</div>') + (q.mfr ? '<div style="font-size:10px;color:var(--text-3)">' + esc(q.mfr) + '</div>' : ''); })() + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;text-align:right">' + px + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text-2)">' + fmtN(q.qty) + (q.moq ? '<div style="font-size:10px">MOQ ' + fmtN(q.moq) + '</div>' : '') + '</td>' +
-      '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text-2)">' + esc(q.dc || '—') + '<div style="font-size:10px">' + esc(q.lead_time || '') + '</div></td>' +
-      '<td style="padding:8px 6px;vertical-align:top;font-size:11px;color:var(--text-2);min-width:260px">' + esc(q.summary || '') + '<div>' + riskChip(q.risk) + (q.flags || []).map(function(f){ return chip(f, 'var(--orange)'); }).join('') + (q.condition ? chip(q.condition) : '') + (q.coo ? chip('COO ' + q.coo) : '') + (q.terms ? chip(q.terms) : '') + (q.has_attachment ? chip('📎 attachment') : '') + '</div>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text);white-space:nowrap">' + (q.dc ? esc(q.dc) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text);white-space:nowrap">' + (cooOf(q) ? esc(cooOf(q)) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text)">' + (q.lead_time ? esc(q.lead_time) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top">' + (function(t){ return '<span title="' + esc(TARIFF_LABEL[t]) + ' \u2014 estimate from COO; confirm HTS duty before buying">' + chip(t === 'check' ? 'check COO' : t, TARIFF_COLOR[t]) + '</span>'; })(tariffOf(q, v)) + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11px;color:var(--text-2);min-width:260px">' + qQuestions(q) + esc(q.summary || '') + '<div>' + riskChip(q.risk) + (q.flags || []).map(function(f){ return chip(f, 'var(--orange)'); }).join('') + (q.condition ? chip(q.condition) : '') + (q.coo ? chip('COO ' + q.coo) : '') + (q.terms ? chip(q.terms) : '') + (q.has_attachment ? chip('📎 attachment') : '') + '</div>' +
         '<details style="margin-top:4px"><summary style="font-size:10px;color:var(--text-3);cursor:pointer">their email</summary><div style="white-space:pre-wrap;font-size:11px;color:var(--text-2);margin-top:4px;max-height:220px;overflow:auto">' + esc(q.excerpt || '') + '</div></details></td>' +
       '<td style="padding:8px 6px;vertical-align:top;white-space:nowrap;min-width:250px">' +
         (q.kind === 'quote' ? (isAward ? chip('AWARDED', 'var(--green)') : btn('Award', 'data-src="award" data-q="' + q.id + '"', 'good')) + '<br>' : '') +
         '<div style="display:flex;gap:4px;margin-top:4px;flex-wrap:wrap">' +
+        (q.email ? btn('\u2709 Reply', 'data-src="reply" data-q="' + q.id + '"', 'primary') : '') +
         (q.kind === 'quote' ? btn('Counter', 'data-src="draft" data-kind="counter" data-q="' + q.id + '"') + btn('PO', 'data-src="draft" data-kind="po" data-q="' + q.id + '"') : '') +
         btn('👍', 'data-src="rate" data-v="1" data-k="' + esc(q.vendor_key) + '" data-q="' + q.id + '"') + btn('👎', 'data-src="rate" data-v="-1" data-k="' + esc(q.vendor_key) + '" data-q="' + q.id + '"') +
         btn(q.status === 'hidden' ? 'Unhide' : 'Hide', 'data-src="hideq" data-q="' + q.id + '" data-st="' + (q.status === 'hidden' ? 'active' : 'hidden') + '"') + '</div></td></tr>';
@@ -355,7 +397,7 @@ function viewQuotes(d){
   var hidden = d.quotes.filter(function(q){ return q.status === 'hidden'; }).length;
   return card(h3('Replies (' + d.quotes.length + ')', hidden ? btn(SRC.showHidden ? 'Hide hidden' : 'Show ' + hidden + ' hidden', 'data-src="toggleHidden"') : '') +
     quoteSortBar(d) +
-    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left">' + qTh('VENDOR','vendor',null,'newest','NEWEST') + qTh('REGION','region') + qTh('ERAI','member',null,'reports','\u26A0 REPORTS') + qTh('PRICE','price','right') + qTh('QTY','qty') + qTh('DC / LEAD','dc') + qTh('AI READ / TYPE','kind') + '<th></th></tr>' + rows + '</table></div>');
+    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left">' + qTh('VENDOR','vendor',null,'newest','NEWEST') + qTh('REGION','region') + qTh('ERAI','member',null,'reports','\u26A0 REPORTS') + qTh('MPN QUOTED','mpn') + qTh('PRICE','price','right') + qTh('QTY','qty') + qTh('DC','dc') + qTh('COO','coo') + qTh('LT','lt') + qTh('TARIFF RISK','tariff') + qTh('AI READ / TYPE','kind') + '<th></th></tr>' + rows + '</table></div>');
 }
 
 function viewSends(d){
@@ -619,7 +661,7 @@ async function sendRfqs(){
   await findSellersQuietMark();
   rerender();
 }
-async // Load every missing contact in batches, shown sellers first (Dec 8, John: "so many have no email — we need to find them").
+// Load every missing contact in batches, shown sellers first (Dec 8, John: "so many have no email — we need to find them").
 // netCOMPONENTS profile first (one light request per seller); IC Source "Send Email" form when NC has none or the seller is ICS-only
 // (one IC Source search per batch). Every address is cached server-side, so each vendor is a one-time lookup.
 async function loadAllContacts(){
@@ -682,9 +724,13 @@ function draftModal(dr, r){
   var m = document.createElement('div'); m.id = 'src-modal';
   m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
   m.innerHTML = '<div style="background:var(--s1);border:1px solid var(--border-hi);border-radius:8px;max-width:620px;width:100%;padding:16px">' +
-    '<div style="font-family:var(--mono);font-size:11px;color:var(--text-2);margin-bottom:8px">✨ AI DRAFT · ' + esc(dr.kind.toUpperCase()) + ' · to ' + esc(dr.to || '') + '</div>' +
-    '<textarea id="src-dr-text" style="' + INP + ';min-height:220px;font-size:12.5px">' + esc(dr.text) + '</textarea>' +
-    '<div style="display:flex;gap:8px;margin-top:10px;justify-content:flex-end">' + btn('Cancel', 'data-src="closeModal"') + btn('Send in thread', 'data-src="sendDraft"', 'primary') + '</div></div>';
+    '<div style="font-family:var(--mono);font-size:11px;color:var(--text-2);margin-bottom:8px">' + (dr.kind === 'reply' ? '\u2709 REPLY TO ' + esc(dr.vendor || dr.to || '') : '\u2728 AI DRAFT \u00b7 ' + esc(dr.kind.toUpperCase())) + '</div>' +
+    '<div style="display:grid;grid-template-columns:60px 1fr;gap:6px;align-items:center;margin-bottom:8px;font-size:11px;color:var(--text-3)">TO<input id="src-dr-to" style="' + INP + '" value="' + esc(dr.to || '') + '">SUBJECT<input id="src-dr-subj" style="' + INP + '" value="' + esc(dr.subject || ('Re: [IT-' + r.code + '] RFQ: ' + r.mpn)) + '"></div>' +
+    ((dr.questions || []).length ? '<div style="margin-bottom:8px;padding:6px 8px;border:1px solid var(--gold);border-radius:6px;font-size:11.5px"><div style="font-family:var(--mono);font-size:9.5px;color:var(--gold)">\u2753 THEY ASKED</div>' + dr.questions.map(function(x){ return '<div>\u2022 ' + esc(x) + '</div>'; }).join('') + '</div>' : '') +
+    (dr.excerpt ? '<details style="margin-bottom:8px;font-size:11px;color:var(--text-2)"><summary style="cursor:pointer">Their email</summary><div style="white-space:pre-wrap;max-height:160px;overflow:auto;padding:6px;border:1px solid var(--border);border-radius:6px;margin-top:4px">' + esc(dr.excerpt) + '</div></details>' : '') +
+    '<textarea id="src-dr-text" style="' + INP + ';min-height:200px;font-size:12.5px">' + esc(dr.text) + '</textarea>' +
+    '<div style="font-size:10.5px;color:var(--text-3);margin-top:4px">Sent from your Gmail \u00b7 your signature is added \u00b7 replies come back to you + sourcing@</div>' +
+    '<div style="display:flex;gap:8px;margin-top:10px;justify-content:flex-end">' + btn('Cancel', 'data-src="closeModal"') + btn('Send', 'data-src="sendDraft"', 'primary') + '</div></div>';
   document.body.appendChild(m);
   SRC.draft = { dr:dr, r:r };
 }
@@ -790,12 +836,24 @@ function ensureClick(){
         var dr = await api('/rfq/' + SRC.cur.rfq.id + '/draft', 'POST', { kind:b.dataset.kind, quote_id:+b.dataset.q, price:b.dataset.price });
         draftModal(dr, SRC.cur.rfq); rerender();
       }
+      else if (a === 'reply') {
+        var rq = SRC.cur.quotes.find(function(x){ return x.id === +b.dataset.q; }); if (!rq) return;
+        draftModal({ kind:'reply', to:rq.email, vendor:rq.vendor_name, thread_id:rq.thread_id, questions:rq.questions || [], excerpt:rq.excerpt || '', text:'Hi,\n\n' }, SRC.cur.rfq);
+        setTimeout(function(){ var t = document.getElementById('src-dr-text'); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }, 50);
+      }
       else if (a === 'closeModal') { var mm = document.getElementById('src-modal'); if (mm) mm.remove(); }
       else if (a === 'sendDraft') {
-        var D = SRC.draft; if (!D || !D.dr.to) { toast('No recipient', 'error'); return; }
+        var D = SRC.draft; if (!D) return;
+        var to = ((document.getElementById('src-dr-to') || {}).value || D.dr.to || '').trim(); if (!to) { toast('No recipient', 'error'); return; }
+        var subj = ((document.getElementById('src-dr-subj') || {}).value || '').trim() || ('Re: [IT-' + D.r.code + '] RFQ: ' + D.r.mpn);
         var text = (document.getElementById('src-dr-text') || {}).value || D.dr.text;
-        await gmailSend(mime({ to:D.dr.to, replyTo:replyToFor(D.r), subject:'Re: [IT-' + D.r.code + '] RFQ: ' + D.r.mpn, html:bodyHtml(D.r, text, '') }), D.dr.thread_id || undefined);
-        var m2 = document.getElementById('src-modal'); if (m2) m2.remove(); toast('Sent to ' + D.dr.to, 'success');
+        if (!text.trim() || text.trim() === 'Hi,') { toast('Write a message first', 'error'); return; }
+        b.textContent = 'Sending\u2026'; b.disabled = true;
+        var raw = mime({ to:to, replyTo:replyToFor(D.r), subject:subj, html:bodyHtml(D.r, text, '') });
+        try { await gmailSend(raw, D.dr.thread_id || undefined); }
+        catch (e1) { if (D.dr.thread_id && /Gmail (400|404)/.test(e1.message)) await gmailSend(raw); else { b.textContent = 'Send'; b.disabled = false; throw e1; } }   // thread lives in another rep's mailbox -> send as new mail
+        var m2 = document.getElementById('src-modal'); if (m2) m2.remove(); toast('Sent to ' + to, 'success');
+        if (D.dr.kind === 'reply') api('/vendor/event', 'POST', { vendor_key:(SRC.cur.quotes.find(function(q){ return q.email === to; }) || {}).vendor_key || to, type:'note', note:'Replied: ' + text.trim().slice(0, 200), rfq_id:D.r.id }).catch(function(){});
         if (D.dr.kind === 'po') await api('/vendor/event', 'POST', { vendor_key:(SRC.cur.quotes.find(function(q){ return q.email === D.dr.to; }) || {}).vendor_key || D.dr.to, type:'note', note:'PO request sent for ' + D.r.code, rfq_id:D.r.id });
       }
       else if (a === 'editRfq') { SRC.editing = !SRC.editing; rerender(); }

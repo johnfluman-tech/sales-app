@@ -53,6 +53,7 @@ let _schemaOk = false;
 async function ensureSchema(env) {
   if (_schemaOk) return;
   for (const s of SCHEMA) await env.DB.prepare(s).run();
+  await env.DB.prepare('ALTER TABLE src_quotes ADD COLUMN questions TEXT').run().catch(() => {});   // Dec 9: what the vendor asked us
   _schemaOk = true;
 }
 
@@ -134,7 +135,7 @@ async function vendorStats(env, keys) {
     for (const r of er.results || []) out[r.vendor_key].erai = { found: !!r.found, company: r.company, city: r.city, member: !!r.member,
       a: r.a || 0, d: r.d || 0, rp: r.rp || 0, it: r.it || 0, ai: r.ai || 0,
       // ERAI codes (John): A alerts, D disputes, RP reported bad parts = active negatives; AI archived incidents; IT identity theft (someone posing as them)
-      reports: (r.a || 0) + (r.d || 0) + (r.rp || 0), archived: r.ai || 0, checked_at: r.checked_at };
+      reports: (r.a || 0) + (r.d || 0) + (r.rp || 0), archived: r.ai || 0, how: r.query || '', checked_at: r.checked_at };
     for (const r of v.results || []) Object.assign(out[r.vendor_key], { name: r.name, country: r.country, tag: r.tag, tag_reason: r.tag_reason, ai_summary: r.ai_summary });
   }
   return out;
@@ -367,7 +368,7 @@ async function getRfq(env, id) {
   const sends = (await env.DB.prepare('SELECT * FROM src_sends WHERE rfq_id = ? ORDER BY id').bind(id).all()).results || [];
   const quotes = (await env.DB.prepare('SELECT * FROM src_quotes WHERE rfq_id = ? ORDER BY (kind = \'quote\') DESC, price IS NULL, price, received_at').bind(id).all()).results || [];
   const stats = await vendorStats(env, [...sends.map(s => s.vendor_key), ...quotes.map(q => q.vendor_key)]);
-  return { rfq: { ...r, ai: parseJsonLoose(r.ai_json), ai_json: undefined }, sends, quotes: quotes.map(q => ({ ...q, flags: safeArr(q.flags) })), vendors: stats,
+  return { rfq: { ...r, ai: parseJsonLoose(r.ai_json), ai_json: undefined }, sends, quotes: quotes.map(q => ({ ...q, flags: safeArr(q.flags), questions: safeArr(q.questions) })), vendors: stats,
     team_quotes: await teamQuotes(env, r.mpn, [r.id]) };
 }
 const safeArr = s => { try { const a = JSON.parse(s || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
@@ -477,7 +478,8 @@ const EXTRACT_SYS = `You read a broker/supplier's reply to our RFQ for electroni
 Return ONLY JSON:
 {"kind":"quote|no_stock|question|declined|auto_reply|other",
  "offers":[{"mpn":"","mfr":"","qty":0,"price":0,"currency":"USD","dc":"","lead_time":"","lead_days":null,"condition":"","coo":"","packaging":"","moq":0,"terms":"","valid":""}],
- "flags":["short red-flag phrases"], "risk":0, "summary":"one short line in English", "language":"en"}
+ "flags":["short red-flag phrases"], "risk":0, "summary":"one short line in English", "language":"en",
+ "questions":["each thing the sender asks US, as one clear English question"]}
 Rules:
 - price = UNIT price as a number in the stated currency; convert "RMB"/"CNY"/"¥" → currency "CNY" (do not convert the number). If only an extended total is given, divide by qty.
 - One offer per distinct price/DC/condition option. Empty offers for no_stock/question/declined/auto_reply.
@@ -487,6 +489,8 @@ Rules:
   "date code mismatch", "different part number offered", "lead time not stock", "partial qty only", "photos not offered", "MOQ above our qty", "escrow only", "new/unknown company".
 - Only add a flag the reply text actually supports ("photos not offered" only if they refuse or never could; "escrow only" only if they insist on escrow; 可以拍照 = photos offered).
 - risk 0-100 = counterfeit/deal risk from the text (0 = franchised-like clean offer, 100 = obvious scam).
+- questions: every question or request the sender puts to us (target price? quantity? end customer? datasheet? photos OK? payment terms? which packaging? accept older DC?),
+  rewritten as short, clear English questions (translate if needed). Empty array if they ask nothing.
 - Never invent numbers. If unclear, leave null/empty.`;
 async function extractReply(env, rfq, body, subject, fromAddr, files, note = '') {
   const user = `${note ? note + '\n' : ''}OUR RFQ ${rfq ? rfq.code : '(unknown)'}: MPN ${rfq?.mpn || '?'}${rfq?.mfr ? ' (' + rfq.mfr + ')' : ''}, qty ${rfq?.qty || '?'}${rfq?.target ? ', our target $' + rfq.target : ''}.
@@ -592,13 +596,14 @@ export async function syncReplies(env, opts = {}) {
       const offers = kind === 'quote' && (x.offers || []).length ? x.offers.slice(0, 6) : [{}];
       for (const o of offers) {
         stmts.push(env.DB.prepare(`INSERT INTO src_quotes (rfq_id, send_id, vendor_key, vendor_name, email, gmail_id, thread_id, received_at, kind, mpn, mfr, qty, price, currency,
-            dc, lead_time, lead_days, condition, coo, packaging, moq, terms, valid, flags, summary, excerpt, has_attachment, risk, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
+            dc, lead_time, lead_days, condition, coo, packaging, moq, terms, valid, flags, summary, excerpt, has_attachment, risk, created_at, questions)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
           rfq.id, send?.id || null, vkey, clip(vname, 120), fromAddr, gid, m.threadId || null, received, kind,
           clip(o.mpn || rfq.mpn, 60), clip(o.mfr, 60), +o.qty || null, num(o.price), clip(o.currency || 'USD', 8), clip(o.dc, 30), clip(o.lead_time, 60),
           Number.isFinite(+o.lead_days) && o.lead_days !== null ? +o.lead_days : null, clip(o.condition, 60), clip(o.coo, 40), clip(o.packaging, 60),
           +o.moq || null, clip(o.terms, 120), clip(o.valid, 60), JSON.stringify((x.flags || []).slice(0, 8)), clip(x.summary, 300), clip(body, 1500),
-          parts.files.length ? 1 : 0, Number.isFinite(+x.risk) ? Math.max(0, Math.min(100, +x.risk)) : null, nowIso()));
+          parts.files.length ? 1 : 0, Number.isFinite(+x.risk) ? Math.max(0, Math.min(100, +x.risk)) : null, nowIso(),
+          JSON.stringify((x.questions || []).filter(Boolean).slice(0, 6).map(q => clip(q, 200)))));
       }
       if (send && !send.replied_at && kind !== 'auto_reply')
         stmts.push(env.DB.prepare('UPDATE src_sends SET replied_at = ?, reply_hours = ?, status = ? WHERE id = ?')
@@ -815,6 +820,19 @@ export async function handleSourcing(request, env, session, url, json) {
         .bind(String(r.vendor_key).toLowerCase(), clip(r.company, 120), clip(r.city, 60), r.member ? 1 : 0, +r.a || 0, +r.d || 0, +r.rp || 0, +r.it || 0, +r.ai || 0, r.found ? 1 : 0, clip(r.query, 80), nowIso()));
       if (st.length) await env.DB.batch(st);
       return json({ ok: true, saved: st.length });
+    }
+    if (p === '/backfill-questions' && m === 'POST') {   // admin/server: fill src_quotes.questions from the stored email text
+      if (!seeAll(session)) return json({ error: 'Admin only' }, 403);
+      const rows = (await env.DB.prepare(`SELECT q.id, q.excerpt, q.vendor_name, q.email, r.code, r.mpn, r.qty, r.target, r.mfr FROM src_quotes q JOIN src_rfqs r ON r.id = q.rfq_id
+          WHERE q.questions IS NULL AND q.excerpt IS NOT NULL AND q.excerpt != '' ORDER BY q.id LIMIT 25`).all()).results || [];
+      let done = 0;
+      for (const r of rows) {
+        const x = await extractReply(env, { code: r.code, mpn: r.mpn, qty: r.qty, target: r.target, mfr: r.mfr }, r.excerpt, '', r.email || '', []).catch(() => null);
+        await env.DB.prepare('UPDATE src_quotes SET questions = ? WHERE id = ?').bind(JSON.stringify(((x && x.questions) || []).filter(Boolean).slice(0, 6).map(q => clip(q, 200))), r.id).run();
+        done++;
+      }
+      const left = await env.DB.prepare("SELECT COUNT(*) n FROM src_quotes WHERE questions IS NULL AND excerpt IS NOT NULL AND excerpt != ''").first();
+      return json({ done, left: left.n });
     }
     if (p === '/vendors' && m === 'GET') return json(await listVendors(env, { tag: url.searchParams.get('tag'), search: url.searchParams.get('q') }));
     if (p === '/vendor' && m === 'GET') return json(await getVendor(env, (url.searchParams.get('key') || '').toLowerCase()));

@@ -280,7 +280,7 @@ function tariffOf(q, v){
 var TARIFF_LABEL = { high:'High — China origin', check:'Check — COO not stated (China/HK seller)', low:'Low — non-China origin', unknown:'Unknown' };
 var TARIFF_COLOR = { high:'var(--red)', check:'var(--gold)', low:'var(--green)', unknown:'var(--text-3)' };
 var TARIFF_RANK = { high:3, check:2, unknown:1, low:0 };
-function qDefDir(k){ return (k === 'region' || k === 'vendor' || k === 'price' || k === 'kind' || k === 'coo' || k === 'mpn' || k === 'lt') ? 1 : -1; }
+function qDefDir(k){ return (k === 'region' || k === 'vendor' || k === 'price' || k === 'kind' || k === 'coo' || k === 'mpn' || k === 'lt' || k === 'moq' || k === 'cond' || k === 'pkg') ? 1 : -1; }
 function mpnKeyUi(x){ return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
 // ERAI: 2 = member, 1 = listed (not a member), 0 = not found / not checked
 function eraiOf(v){ return (v && v.erai) || null; }
@@ -301,6 +301,11 @@ function sortQuotes(qs, d){
     if (k === 'kind') return String(q.kind || '');
     if (k === 'coo') return cooOf(q) || '~';
     if (k === 'mpn') return String(q.mpn || '').toUpperCase();
+    if (k === 'age') { var ay = vAgeYears(v); return ay == null ? -1 : ay; }
+    if (k === 'moq') return q.moq != null ? +q.moq : 9e12;
+    if (k === 'cond') return String(q.condition || '~').toLowerCase();
+    if (k === 'pkg') return String(q.packaging || '~').toLowerCase();
+    if (k === 'questions') return (q.questions || []).length;
     if (k === 'lt') return q.lead_days != null ? +q.lead_days : 9999;
     if (k === 'tariff') return TARIFF_RANK[tariffOf(q, v)] * 1e7 + (u == null ? 9e6 : u);
     return u == null ? (dir > 0 ? 9e9 : -9e9) : u; };
@@ -319,6 +324,7 @@ function quoteSortBar(d){
     row('REPORTS', 'reports', [['active','\u26A0 Alerts / disputes / bad parts'],['archived','Archived only'],['idtheft','Identity theft only'],['clean','Clean']], cnt(function(q, v){ return eraiStatus(v); })) +
     row('COO', 'coo', Object.keys(cnt(function(q){ return cooOf(q) || 'not stated'; })).sort().map(function(c){ return [c, c]; }), cnt(function(q){ return cooOf(q) || 'not stated'; })) +
     row('TARIFF', 'tariff', [['high', TARIFF_LABEL.high], ['check', TARIFF_LABEL.check], ['low', TARIFF_LABEL.low], ['unknown', TARIFF_LABEL.unknown]], cnt(function(q, v){ return tariffOf(q, v); })) +
+    row('AGE', 'age', [['new','Under 3 yrs'],['mid','3\u201310 yrs'],['old','10+ yrs'],['unk','Unknown']], cnt(function(q, v){ return ageBand(v); })) +
     row('TYPE', 'kind', [['quote','Quote'],['no_stock','No stock'],['question','Question'],['declined','Declined'],['auto_reply','Auto reply'],['other','Other']], cnt(function(q){ return q.kind; })) +
     '<div style="display:flex;gap:6px;align-items:center"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3);min-width:62px">SEARCH</span><input id="src-qtext" value="' + esc(SRC.qf.text || '') + '" placeholder="vendor, email, DC, condition…" style="' + INP + ';max-width:240px;padding:4px 8px;font-size:11.5px"></div></div>';
 }
@@ -329,6 +335,7 @@ function qPass(q, v){
   if (f.member && qMemberKey(v) !== f.member) return false;
   if (f.reports && eraiStatus(v) !== f.reports) return false;
   if (f.kind && q.kind !== f.kind) return false;
+  if (f.age && ageBand(v) !== f.age) return false;
   if (f.coo && (cooOf(q) || 'not stated') !== f.coo) return false;
   if (f.tariff && tariffOf(q, v) !== f.tariff) return false;
   if (f.text) { var t = (q.vendor_name + ' ' + q.email + ' ' + (q.dc || '') + ' ' + (q.condition || '') + ' ' + (q.summary || '') + ' ' + (q.coo || '')).toLowerCase(); if (t.indexOf(f.text.toLowerCase()) < 0) return false; }
@@ -340,6 +347,30 @@ function qSortLink(label, key){
 }
 function qTh(label, key, align, key2, label2){
   return '<th style="padding:4px 6px;' + (align ? 'text-align:' + align + ';' : '') + '">' + qSortLink(label, key) + (key2 ? '<div style="margin-top:2px">' + qSortLink(label2, key2) + '</div>' : '') + '</th>';
+}
+function eraiMemberCell(v){
+  var e = eraiOf(v);
+  if (!e) return '<span style="color:var(--text-3);font-size:10px">not checked</span>';
+  if (!e.found) return /^unsure/.test(e.how || '') ? '<span style="color:var(--gold);font-size:10px">similar names — check</span>' : '<span style="color:var(--text-3);font-size:10px">not in ERAI</span>';
+  return (e.member ? chip('member', 'var(--green)') : chip('listed, not member')) +
+    '<div style="font-size:9.5px;color:var(--text-3)">' + esc(e.company || '') + (e.city ? ', ' + esc(e.city) : '') + (/^name/.test(e.how || '') ? ' <span style="color:var(--gold)">(name match — verify)</span>' : '') + '</div>';
+}
+function eraiReportsCell(v){
+  var e = eraiOf(v);
+  if (!e || !e.found) return '<span style="color:var(--text-3);font-size:10px">—</span>';
+  var act = [['alerts', e.a], ['disputes', e.d], ['bad parts', e.rp]].filter(function(x){ return x[1] > 0; });
+  if (!act.length && !e.ai && !e.it) return '<span style="font-size:10px;color:var(--green)">none</span>';
+  return (act.length ? '<div>' + chip('⚠ ' + act.map(function(x){ return x[1] + ' ' + x[0]; }).join(' · '), 'var(--red)') + '</div>' : '') +
+    (e.ai ? '<div>' + chip(e.ai + ' archived', 'var(--orange)') + '</div>' : '') +
+    (e.it ? '<div title="Someone has posed as this company — confirm you are dealing with the real one">' + chip(e.it + ' identity theft', 'var(--gold)') + '</div>' : '');
+}
+// supplier age: founded year (NC profile) else year joined netCOMPONENTS
+function ageBand(v){ var a = vAgeYears(v); return a == null ? 'unk' : a < 3 ? 'new' : a < 10 ? 'mid' : 'old'; }
+function vAgeYears(v){ var y = v.est_year || v.nc_year; return y ? Math.max(0, new Date().getFullYear() - y) : null; }
+function ageCell(v){
+  var a = vAgeYears(v); if (a == null) return '<span style="color:var(--text-3);font-size:10px">unknown</span>';
+  return '<b style="color:' + (a < 3 ? 'var(--orange)' : 'var(--text)') + '">' + a + ' yr' + (a === 1 ? '' : 's') + '</b>' +
+    '<div style="font-size:9.5px;color:var(--text-3)">' + (v.est_year ? 'est. ' + v.est_year : '') + (v.est_year && v.nc_year ? ' · ' : '') + (v.nc_year ? 'NC ' + v.nc_year : '') + '</div>';
 }
 function eraiCell(v){
   var e = eraiOf(v);
@@ -376,15 +407,21 @@ function viewQuotes(d){
     return '<tr style="border-top:1px solid var(--border);' + (q.status === 'hidden' ? 'opacity:.45;' : '') + (isAward ? 'background:var(--green-bg);' : '') + '">' +
       '<td style="padding:8px 6px;vertical-align:top;min-width:150px"><div style="color:var(--text);font-weight:600;cursor:pointer" data-src="vendor" data-k="' + esc(q.vendor_key) + '">' + esc(q.vendor_name) + (v.tag === 'preferred' ? ' ★' : v.tag === 'blacklist' ? ' ⛔' : '') + '</div><div style="font-size:10px;color:var(--text-3)">' + esc(q.email) + '<br>' + ago(q.received_at) + (v.sent ? ' · ' + v.replied + '/' + v.sent + ' replies' : '') + (v.wins ? ' · ' + v.wins + ' won' : '') + '</div></td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11px;color:var(--text-2);white-space:nowrap">' + esc(regionOfQuote(q, v)) + (quoteCountry(q, v) ? '<div style="font-size:10px;color:var(--text-3)">' + esc(quoteCountry(q, v)) + '</div>' : '') + '</td>' +
-      '<td style="padding:8px 6px;vertical-align:top;min-width:120px">' + eraiCell(v) + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;white-space:nowrap">' + ageCell(v) + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;min-width:110px">' + eraiMemberCell(v) + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;min-width:100px">' + eraiReportsCell(v) + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;white-space:nowrap">' + (function(){ var qm = q.mpn || d.rfq.mpn; var same = mpnKeyUi(qm) === mpnKeyUi(d.rfq.mpn); return '<span style="color:' + (same ? 'var(--text)' : 'var(--gold)') + ';font-weight:600">' + esc(qm) + '</span>' + (same ? '' : '<div style="font-size:9.5px;color:var(--gold)">\u2260 ' + esc(d.rfq.mpn) + '</div>') + (q.mfr ? '<div style="font-size:10px;color:var(--text-3)">' + esc(q.mfr) + '</div>' : ''); })() + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;text-align:right">' + px + '</td>' +
-      '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text-2)">' + fmtN(q.qty) + (q.moq ? '<div style="font-size:10px">MOQ ' + fmtN(q.moq) + '</div>' : '') + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text)">' + (q.qty ? fmtN(q.qty) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text)">' + (q.moq ? fmtN(q.moq) : '<span style="color:var(--text-3)">\u2014</span>') + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text);white-space:nowrap">' + (q.dc ? esc(q.dc) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text);white-space:nowrap">' + (cooOf(q) ? esc(cooOf(q)) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text)">' + (q.lead_time ? esc(q.lead_time) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text);min-width:70px">' + (q.condition ? esc(q.condition) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text);min-width:70px">' + (q.packaging ? esc(q.packaging) : '<span style="color:var(--text-3);font-size:10px">not stated</span>') + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top">' + (function(t){ return '<span title="' + esc(TARIFF_LABEL[t]) + ' \u2014 estimate from COO; confirm HTS duty before buying">' + chip(t === 'check' ? 'check COO' : t, TARIFF_COLOR[t]) + '</span>'; })(tariffOf(q, v)) + '</td>' +
-      '<td style="padding:8px 6px;vertical-align:top;font-size:11px;color:var(--text-2);min-width:260px">' + qQuestions(q) + esc(q.summary || '') + '<div>' + riskChip(q.risk) + (q.flags || []).map(function(f){ return chip(f, 'var(--orange)'); }).join('') + (q.condition ? chip(q.condition) : '') + (q.coo ? chip('COO ' + q.coo) : '') + (q.terms ? chip(q.terms) : '') + (q.has_attachment ? chip('📎 attachment') : '') + '</div>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11px;min-width:200px">' + (qQuestions(q) || '<span style="color:var(--text-3);font-size:10px">\u2014</span>') + '</td>' +
+      '<td style="padding:8px 6px;vertical-align:top;font-size:11px;color:var(--text-2);min-width:220px">' + esc(q.summary || '') + '<div>' + riskChip(q.risk) + (q.flags || []).map(function(f){ return chip(f, 'var(--orange)'); }).join('') + (q.condition ? chip(q.condition) : '') + (q.coo ? chip('COO ' + q.coo) : '') + (q.terms ? chip(q.terms) : '') + (q.has_attachment ? chip('📎 attachment') : '') + '</div>' +
         '<details style="margin-top:4px"><summary style="font-size:10px;color:var(--text-3);cursor:pointer">their email</summary><div style="white-space:pre-wrap;font-size:11px;color:var(--text-2);margin-top:4px;max-height:220px;overflow:auto">' + esc(q.excerpt || '') + '</div></details></td>' +
       '<td style="padding:8px 6px;vertical-align:top;white-space:nowrap;min-width:250px">' +
         (q.kind === 'quote' ? (isAward ? chip('AWARDED', 'var(--green)') : btn('Award', 'data-src="award" data-q="' + q.id + '"', 'good')) + '<br>' : '') +
@@ -397,7 +434,7 @@ function viewQuotes(d){
   var hidden = d.quotes.filter(function(q){ return q.status === 'hidden'; }).length;
   return card(h3('Replies (' + d.quotes.length + ')', hidden ? btn(SRC.showHidden ? 'Hide hidden' : 'Show ' + hidden + ' hidden', 'data-src="toggleHidden"') : '') +
     quoteSortBar(d) +
-    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left">' + qTh('VENDOR','vendor',null,'newest','NEWEST') + qTh('REGION','region') + qTh('ERAI','member',null,'reports','\u26A0 REPORTS') + qTh('MPN QUOTED','mpn') + qTh('PRICE','price','right') + qTh('QTY','qty') + qTh('DC','dc') + qTh('COO','coo') + qTh('LT','lt') + qTh('TARIFF RISK','tariff') + qTh('AI READ / TYPE','kind') + '<th></th></tr>' + rows + '</table></div>');
+    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left">' + qTh('VENDOR','vendor',null,'newest','NEWEST') + qTh('REGION','region') + qTh('SUPPLIER AGE','age') + qTh('ERAI MEMBER','member') + qTh('ERAI REPORTS','reports') + qTh('MPN QUOTED','mpn') + qTh('PRICE','price','right') + qTh('QTY','qty') + qTh('MOQ','moq') + qTh('DC','dc') + qTh('COO','coo') + qTh('LT','lt') + qTh('COND','cond') + qTh('PKG','pkg') + qTh('TARIFF RISK','tariff') + qTh('THEIR QUESTIONS','questions') + qTh('AI READ / TYPE','kind') + '<th></th></tr>' + rows + '</table></div>');
 }
 
 function viewSends(d){

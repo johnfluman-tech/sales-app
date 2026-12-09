@@ -54,6 +54,8 @@ async function ensureSchema(env) {
   if (_schemaOk) return;
   for (const s of SCHEMA) await env.DB.prepare(s).run();
   await env.DB.prepare('ALTER TABLE src_quotes ADD COLUMN questions TEXT').run().catch(() => {});   // Dec 9: what the vendor asked us
+  await env.DB.prepare('ALTER TABLE src_vendors ADD COLUMN est_year INTEGER').run().catch(() => {});  // Dec 9: year founded (NC profile)
+  await env.DB.prepare('ALTER TABLE src_vendors ADD COLUMN nc_year INTEGER').run().catch(() => {});   // Dec 9: year registered on netCOMPONENTS
   _schemaOk = true;
 }
 
@@ -125,7 +127,7 @@ async function vendorStats(env, keys) {
         WHERE q.vendor_key IN (${qs}) GROUP BY q.vendor_key`).bind(...part).all();
     const ev = await env.DB.prepare(`SELECT vendor_key, SUM(type = 'rating' AND value > 0) up, SUM(type = 'rating' AND value < 0) down,
         SUM(type = 'quality_issue') quality, SUM(type = 'po') pos FROM src_events WHERE vendor_key IN (${qs}) GROUP BY vendor_key`).bind(...part).all();
-    const v = await env.DB.prepare(`SELECT vendor_key, name, country, tag, tag_reason, ai_summary FROM src_vendors WHERE vendor_key IN (${qs})`).bind(...part).all();
+    const v = await env.DB.prepare(`SELECT vendor_key, name, country, tag, tag_reason, ai_summary, est_year, nc_year FROM src_vendors WHERE vendor_key IN (${qs})`).bind(...part).all();
     for (const k of part) out[k] = { sent: 0, replied: 0, avg_h: null, quotes: 0, nostock: 0, wins: 0, up: 0, down: 0, quality: 0, pos: 0 };
     for (const r of sends.results || []) Object.assign(out[r.vendor_key], { sent: r.n, replied: r.replied || 0, avg_h: r.avg_h, last_sent: r.last_sent });
     for (const r of quotes.results || []) Object.assign(out[r.vendor_key], { quotes: r.quotes || 0, nostock: r.nostock || 0, risk: r.risk });
@@ -136,7 +138,7 @@ async function vendorStats(env, keys) {
       a: r.a || 0, d: r.d || 0, rp: r.rp || 0, it: r.it || 0, ai: r.ai || 0,
       // ERAI codes (John): A alerts, D disputes, RP reported bad parts = active negatives; AI archived incidents; IT identity theft (someone posing as them)
       reports: (r.a || 0) + (r.d || 0) + (r.rp || 0), archived: r.ai || 0, how: r.query || '', checked_at: r.checked_at };
-    for (const r of v.results || []) Object.assign(out[r.vendor_key], { name: r.name, country: r.country, tag: r.tag, tag_reason: r.tag_reason, ai_summary: r.ai_summary });
+    for (const r of v.results || []) Object.assign(out[r.vendor_key], { name: r.name, country: r.country, tag: r.tag, tag_reason: r.tag_reason, ai_summary: r.ai_summary, est_year: r.est_year || null, nc_year: r.nc_year || null });
   }
   return out;
 }
@@ -193,6 +195,20 @@ export function normCo(n) {
   return String(n || '').toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/[.,&'"’]/g, ' ').replace(CO_WORDS, ' ').replace(/[^a-z0-9一-鿿]+/g, ' ').trim().replace(/\s+/g, ' ');
 }
 const ageDays = l => l.age_days != null ? l.age_days : (isFinite(Date.parse(l.uploaded)) ? Math.max(0, Math.round((Date.now() - Date.parse(l.uploaded)) / 864e5)) : null);
+// supplier age: est_year = founded (NC profile), nc_year = joined netCOMPONENTS. Only for vendors we already track or that have an NC id.
+async function rememberAge(env, rows) {
+  const yr = new Date().getFullYear(), ok = y => (y = parseInt(y, 10)) > 1900 && y <= yr ? y : null;
+  const st = [];
+  for (const r of rows) {
+    const est = ok(r.est), nc = ok(r.nc);
+    if (!r.vk || (!est && !nc) || (/^(nc|co):/.test(r.vk) && !r.sid)) continue;
+    st.push(env.DB.prepare(`INSERT INTO src_vendors (vendor_key, name, sid, est_year, nc_year, updated_at) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(vendor_key) DO UPDATE SET est_year = COALESCE(excluded.est_year, src_vendors.est_year), nc_year = COALESCE(MIN(excluded.nc_year, COALESCE(src_vendors.nc_year, 9999)), src_vendors.nc_year),
+      sid = COALESCE(src_vendors.sid, excluded.sid), name = COALESCE(src_vendors.name, excluded.name)`).bind(r.vk, clip(r.name, 120), +r.sid || null, est, nc, nowIso()));
+  }
+  for (let i = 0; i < st.length; i += 50) await env.DB.batch(st.slice(i, i + 50));
+}
+
 async function sellers(env, mpn, need, rfqId, profilesCap) {
   if (!mpn) throw new Error('mpn required');
   const want = mpnKey(mpn);
@@ -287,6 +303,7 @@ async function sellers(env, mpn, need, rfqId, profilesCap) {
     s.email = em.find(e => /^sales\d*@/.test(e)) || em.find(e => /sales|rfq|quote/.test(e.split('@')[0])) || em[0] || null;
     s.vendor_key = (s.sid && keyBySid[s.sid]) || kv?.vendor_key || (s.email ? vendorKeyOf(s.email) : (s.sid ? 'nc:' + s.sid : 'co:' + s.key));
   }
+  await rememberAge(env, list.map(s => ({ vk: s.vendor_key, name: s.supplier, sid: s.sid, est: s.profile && s.profile.established, nc: s.reg }))).catch(() => {});
   const stats = await vendorStats(env, list.map(s => s.vendor_key));
   let sentTo = new Set();
   if (rfqId) { const r = await env.DB.prepare('SELECT vendor_key FROM src_sends WHERE rfq_id = ?').bind(rfqId).all(); sentTo = new Set((r.results || []).map(x => x.vendor_key)); }
@@ -801,6 +818,14 @@ export async function handleSourcing(request, env, session, url, json) {
     if (p === '/rfqs' && m === 'POST') return json(await createRfq(env, await body(), by));
     if (p === '/parse' && m === 'POST') return json(await parseInput(env, (await body()).text || ''));
     if (p === '/sellers' && m === 'GET') return json(await sellers(env, url.searchParams.get('mpn') || '', +url.searchParams.get('qty') || 0, +url.searchParams.get('rfq') || 0, Math.min(20, +url.searchParams.get('cap') || 12)));
+    if (p === '/age-backfill' && m === 'POST') {   // admin: run each RFQ's seller search once so supplier ages get stored
+      if (!seeAll(session)) return json({ error: 'Admin only' }, 403);
+      const after = +((await req.json().catch(() => ({}))).after || 0);
+      const rs = (await env.DB.prepare('SELECT id, mpn, qty FROM src_rfqs WHERE id > ? ORDER BY id LIMIT 3').bind(after).all()).results || [];
+      for (const r of rs) await sellers(env, r.mpn, r.qty || 0, r.id, 20).catch(() => null);
+      const n = await env.DB.prepare('SELECT COUNT(*) n FROM src_vendors WHERE est_year IS NOT NULL OR nc_year IS NOT NULL').first();
+      return json({ last: rs.length ? rs[rs.length - 1].id : null, with_age: n.n });
+    }
     if (p === '/contacts' && m === 'GET') {   // NC profiles only (no new marketplace search): {sid: {emails, certs, …}}
       const ids = (url.searchParams.get('ids') || '').split(',').map(x => +x).filter(Boolean).slice(0, 60);
       const pr = ids.length ? await radar(env, `/api/src/suppliers?ids=${ids.join(',')}&cap=${Math.min(20, +url.searchParams.get('cap') || 12)}`) : { suppliers: {} };

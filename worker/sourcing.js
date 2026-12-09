@@ -820,7 +820,7 @@ export async function handleSourcing(request, env, session, url, json) {
     if (p === '/sellers' && m === 'GET') return json(await sellers(env, url.searchParams.get('mpn') || '', +url.searchParams.get('qty') || 0, +url.searchParams.get('rfq') || 0, Math.min(20, +url.searchParams.get('cap') || 12)));
     if (p === '/age-backfill' && m === 'POST') {   // admin: run each RFQ's seller search once so supplier ages get stored
       if (!seeAll(session)) return json({ error: 'Admin only' }, 403);
-      const after = +((await req.json().catch(() => ({}))).after || 0);
+      const after = +((await body()).after || 0);
       const rs = (await env.DB.prepare('SELECT id, mpn, qty FROM src_rfqs WHERE id > ? ORDER BY id LIMIT 3').bind(after).all()).results || [];
       for (const r of rs) await sellers(env, r.mpn, r.qty || 0, r.id, 20).catch(() => null);
       const n = await env.DB.prepare('SELECT COUNT(*) n FROM src_vendors WHERE est_year IS NOT NULL OR nc_year IS NOT NULL').first();

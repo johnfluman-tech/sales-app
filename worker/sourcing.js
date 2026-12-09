@@ -832,6 +832,20 @@ export async function handleSourcing(request, env, session, url, json) {
     if (p === '/rfqs' && m === 'POST') return json(await createRfq(env, await body(), by));
     if (p === '/parse' && m === 'POST') return json(await parseInput(env, (await body()).text || ''));
     if (p === '/sellers' && m === 'GET') return json(await sellers(env, url.searchParams.get('mpn') || '', +url.searchParams.get('qty') || 0, +url.searchParams.get('rfq') || 0, Math.min(20, +url.searchParams.get('cap') || 12)));
+    if (p === '/signature' && m === 'GET') {   // the rep's real Gmail signature (John's mailbox via hub token; cached 12h)
+      if (!seeAll(session)) return json({ signature: null });   // admin only: the hub token is the admin mailbox
+      const cached = parseJsonLoose(await st(env, 'gmail_sig', ''));
+      if (cached && cached.at && Date.now() - Date.parse(cached.at) < 12 * 3600e3 && !url.searchParams.get('fresh')) return json({ signature: cached.html, at: cached.at });
+      try {
+        const tok = await hubGmailToken(env);
+        const r = await gmail(tok, 'settings/sendAs');
+        const list = (r && r.sendAs) || [];
+        const def = list.find(x => x.isDefault) || {};
+        const html = def.signature || '';
+        if (html) await setSt(env, 'gmail_sig', JSON.stringify({ html, at: nowIso() }));
+        return json({ signature: html || (cached && cached.html) || null, at: nowIso() });
+      } catch (e) { return json({ signature: (cached && cached.html) || null, error: String(e.message || e) }); }
+    }
     if (p === '/po-history' && m === 'POST') {   // RDS02 script pushes CRM PO totals per vendor: {rows:[{crm_id,name,emails[],www,pos,total,first_po,last_po,last_po_num}], replace:true}
       if (!seeAll(session)) return json({ error: 'Admin only' }, 403);
       const b = await body();

@@ -94,7 +94,16 @@ async function gmailSend(raw, threadId){
   if (!r.ok) { var t = await r.text().catch(function(){ return ''; }); throw new Error('Gmail ' + r.status + (r.status === 403 ? ' (add gmail.compose to the OAuth consent screen)' : '') + ' ' + t.slice(0,120)); }
   return r.json();
 }
-function sigHtml(){ try { return getSignatureForCurrentRep(true) || ''; } catch(e) { return ''; } }
+// signature: John's real Gmail signature (loaded from the worker), else the rep's signature saved in the app
+function loadGmailSig(){
+  if (SRC.gmailSigTried) return; SRC.gmailSigTried = true;
+  api('/signature', 'GET').then(function(r){ if (r && r.signature) SRC.gmailSig = r.signature; }).catch(function(){});
+}
+function sigHtml(){
+  if (SRC.gmailSig) return SRC.gmailSig;
+  var s = ''; try { s = getSignatureForCurrentRep(true) || ''; } catch(e) {}
+  return s && s.indexOf('<') < 0 ? esc(s).replace(/\r?\n/g, '<br>') : s;
+}
 function replyToFor(rfq){ return myEmail() + ', sourcing+' + rfq.code + '@' + SOURCING_DOMAIN; }
 
 // ── RFQ email template ────────────────────────────────────────────────
@@ -119,6 +128,7 @@ function bodyHtml(rfq, text, vendorCountry){
 window.renderSourcing = function(){
   var e = el(); if (!e) return;
   ensureClick();
+  loadGmailSig();
   var tabs = [['rfqs','RFQs'],['new','+ New RFQ'],['vendors','Vendors'],['inbox','Unmatched']];
   var ov = SRC.ov || {};
   var head = '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
@@ -321,7 +331,12 @@ function quoteSortBar(d){
   var row = function(label, key, opts, counts){ return '<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:5px"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3);min-width:62px">' + label + '</span>' +
     pill(!SRC.qf[key], 'All', 'data-src="qf" data-f="' + key + '" data-k=""') +
     opts.filter(function(o){ return counts[o[0]]; }).map(function(o){ return pill(SRC.qf[key] === o[0], esc(o[1]) + ' (' + counts[o[0]] + ')', 'data-src="qf" data-f="' + key + '" data-k="' + esc(o[0]) + '"'); }).join('') + '</div>'; };
+  var cur = SRC.qsort || 'price', dir = SRC.qdir || qDefDir(cur);
+  var sortPill = function(k, label){ var on = cur === k; return pill(on, label + (on ? (dir > 0 ? ' \u25B2' : ' \u25BC') : ''), 'data-src="qsort" data-k="' + k + '"'); };
   return '<div style="margin-bottom:8px">' +
+    '<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:7px"><span style="font-family:var(--mono);font-size:10px;color:var(--text);min-width:62px;font-weight:700">SORT BY</span>' +
+      sortPill('pos', '\uD83E\uDDFE Bought before (most POs)') + sortPill('price', 'Price') + sortPill('newest', 'Newest') + sortPill('member', 'ERAI member') + sortPill('reports', 'ERAI reports') +
+      sortPill('age', 'Supplier age') + sortPill('qty', 'Qty') + sortPill('lt', 'Lead time') + sortPill('tariff', 'Tariff risk') + sortPill('region', 'Region') + '</div>' +
     row('REGION', 'region', REGION_ORDER.map(function(r){ return [r, r]; }), cnt(function(q, v){ return regionOfQuote(q, v); })) +
     row('ERAI', 'member', [['member','Member'],['listed','Listed, not member'],['none','Not in ERAI'],['unchecked','Not checked']], cnt(function(q, v){ return qMemberKey(v); })) +
     row('REPORTS', 'reports', [['active','\u26A0 Alerts / disputes / bad parts'],['archived','Archived only'],['idtheft','Identity theft only'],['clean','Clean']], cnt(function(q, v){ return eraiStatus(v); })) +

@@ -218,8 +218,56 @@ function viewAnalysis(d){
   return card(h3('✨ Best options', btn(SRC.busy.analyze ? 'Analyzing…' : (a ? 'Re-analyze' : 'Analyze replies'), 'data-src="analyze"', 'primary')) + inner, 'border-color:var(--border-acc)');
 }
 
+// -- Replies: region of a replying vendor (vendor country, else company name, else email domain) --
+var REGION_OF = { CN:'China / HK', HK:'China / HK', TW:'Asia', SG:'Asia', JP:'Asia', KR:'Asia', MY:'Asia', TH:'Asia', VN:'Asia', PH:'Asia', IN:'Asia',
+  US:'North America', CA:'North America', MX:'North America', IL:'Middle East', TR:'Middle East', AE:'Middle East', AU:'Other' };
+['GB','DE','IT','ES','FR','NL','DK','SE','CH','AT','BE','PL','CZ','FI','NO','IE','PT','HU'].forEach(function(c){ REGION_OF[c] = 'Europe'; });
+var REGION_ORDER = ['North America','Europe','Asia','China / HK','Middle East','Other','Unknown'];
+var TLD_CC = { cn:'CN', hk:'HK', tw:'TW', sg:'SG', jp:'JP', kr:'KR', my:'MY', th:'TH', vn:'VN', ph:'PH', 'in':'IN', il:'IL', tr:'TR', ae:'AE', au:'AU', ca:'CA', mx:'MX', us:'US',
+  uk:'GB', de:'DE', it:'IT', es:'ES', fr:'FR', nl:'NL', dk:'DK', se:'SE', ch:'CH', at:'AT', be:'BE', pl:'PL', cz:'CZ', fi:'FI', no:'NO', ie:'IE', pt:'PT', hu:'HU', eu:'DE' };
+function quoteCountry(q, v){
+  var c = v && v.country ? countryOf({ ctr: v.country }) : '';
+  if (c && c.length === 2) return c;
+  var n = String(q.vendor_name || '');
+  if (/hong\s*kong|\(hk\)|\bhk\b/i.test(n)) return 'HK';
+  if (/shenzhen|guangdong|shanghai|beijing|china/i.test(n)) return 'CN';
+  if (/korea/i.test(n)) return 'KR'; if (/taiwan/i.test(n)) return 'TW'; if (/singapore/i.test(n)) return 'SG';
+  if (/gmbh|germany/i.test(n)) return 'DE';
+  var dom = String(q.email || '').split('@')[1] || '';
+  var tld = dom.split('.').pop().toLowerCase();
+  if (TLD_CC[tld]) return TLD_CC[tld];
+  if (/^(163|126|qq|sina|aliyun|foxmail)\.(com|net)$/i.test(dom) || /\.163\.com$/i.test(dom)) return 'CN';
+  return c || '';
+}
+function regionOfQuote(q, v){ var c = quoteCountry(q, v); return REGION_OF[c] || (c ? 'Other' : 'Unknown'); }
+function dcNum(dc){ var m = String(dc || '').match(/(\d{2,4})/); if (!m) return 0; var n = +m[1]; return n < 100 ? 2000 + n : n > 2100 ? +String(n).slice(0, 2) + 2000 : n; }
+function qDefDir(k){ return (k === 'region' || k === 'vendor' || k === 'price') ? 1 : -1; }
+function sortQuotes(qs, d){
+  var k = SRC.qsort || 'price', dir = SRC.qdir || qDefDir(k);
+  var key = function(q){ var v = d.vendors[q.vendor_key] || {}, u = usd(q);
+    if (k === 'region') return REGION_ORDER.indexOf(regionOfQuote(q, v)) * 1e7 + (u == null ? 9e6 : u);
+    if (k === 'vendor') return String(q.vendor_name || '').toLowerCase();
+    if (k === 'qty') return +q.qty || 0;
+    if (k === 'dc') return dcNum(q.dc);
+    if (k === 'newest') return Date.parse(q.received_at) || 0;
+    return u == null ? (dir > 0 ? 9e9 : -9e9) : u; };
+  return qs.slice().sort(function(a, b){ var x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * dir; });
+}
+function quoteSortBar(d){
+  var k = SRC.qsort || 'price', dir = SRC.qdir || qDefDir(k);
+  var pill = function(on, label, attrs){ return '<button ' + attrs + ' style="font-family:var(--mono);font-size:10px;padding:4px 9px;border-radius:var(--r2);cursor:pointer;border:1px solid ' + (on ? 'var(--blue-b)' : 'var(--border-hi)') + ';background:' + (on ? 'var(--blue-glow)' : 'transparent') + ';color:' + (on ? 'var(--text)' : 'var(--text-2)') + '">' + label + '</button>'; };
+  var S = [['price','Price'],['region','Region'],['vendor','Vendor A-Z'],['qty','Qty'],['dc','Date code'],['newest','Newest']];
+  var counts = {}; d.quotes.forEach(function(q){ if (q.status !== 'active' && !SRC.showHidden) return; var r = regionOfQuote(q, d.vendors[q.vendor_key] || {}); counts[r] = (counts[r] || 0) + 1; });
+  return '<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:6px"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3)">SORT BY</span>' +
+    S.map(function(x){ var on = k === x[0]; return pill(on, x[1] + (on ? (dir > 0 ? ' ▲' : ' ▼') : ''), 'data-src="qsort" data-k="' + x[0] + '"'); }).join('') + '</div>' +
+    '<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3)">REGION</span>' +
+    pill(!SRC.qregion, 'All', 'data-src="qregion" data-k=""') +
+    REGION_ORDER.filter(function(r){ return counts[r]; }).map(function(r){ return pill(SRC.qregion === r, esc(r) + ' (' + counts[r] + ')', 'data-src="qregion" data-k="' + esc(r) + '"'); }).join('') + '</div>';
+}
+
 function viewQuotes(d){
-  var qs = d.quotes.filter(function(q){ return q.status === 'active' || SRC.showHidden; });
+  var qs = d.quotes.filter(function(q){ return (q.status === 'active' || SRC.showHidden) && (!SRC.qregion || regionOfQuote(q, d.vendors[q.vendor_key] || {}) === SRC.qregion); });
+  qs = sortQuotes(qs, d);
   if (!d.quotes.length) return d.sends.length ? card(h3('Replies') + '<div style="font-size:12px;color:var(--text-3)">No replies yet. Replies to sourcing@ are pulled in every 10 minutes (or click ↻ Sync replies).</div>') : '';
   var tgt = d.rfq.target;
   var rows = qs.map(function(q){
@@ -229,7 +277,7 @@ function viewQuotes(d){
       (q.risk >= 70 || v.tag === 'blacklist' ? '<div style="font-size:10px;color:var(--red)">⚠ suspicious</div>' :
         tgt && u ? '<div style="font-size:10px;color:' + (u <= tgt ? 'var(--green)' : 'var(--orange)') + '">' + (u <= tgt ? '≤ target' : '+' + Math.round((u/tgt-1)*100) + '%') + '</div>' : '') : '<span style="color:var(--text-3)">' + esc(q.kind.replace('_',' ')) + '</span>';
     return '<tr style="border-top:1px solid var(--border);' + (q.status === 'hidden' ? 'opacity:.45;' : '') + (isAward ? 'background:var(--green-bg);' : '') + '">' +
-      '<td style="padding:8px 6px;vertical-align:top;min-width:150px"><div style="color:var(--text);font-weight:600;cursor:pointer" data-src="vendor" data-k="' + esc(q.vendor_key) + '">' + esc(q.vendor_name) + (v.tag === 'preferred' ? ' ★' : v.tag === 'blacklist' ? ' ⛔' : '') + '</div><div style="font-size:10px;color:var(--text-3)">' + esc(q.email) + '<br>' + ago(q.received_at) + (v.sent ? ' · ' + v.replied + '/' + v.sent + ' replies' : '') + (v.wins ? ' · ' + v.wins + ' won' : '') + '</div></td>' +
+      '<td style="padding:8px 6px;vertical-align:top;min-width:150px"><div style="color:var(--text);font-weight:600;cursor:pointer" data-src="vendor" data-k="' + esc(q.vendor_key) + '">' + esc(q.vendor_name) + (v.tag === 'preferred' ? ' ★' : v.tag === 'blacklist' ? ' ⛔' : '') + '</div><div style="font-size:10px;color:var(--text-3)">' + esc(q.email) + '<br><b style="color:var(--text-2)">' + esc(regionOfQuote(q, v)) + (quoteCountry(q, v) ? ' · ' + esc(quoteCountry(q, v)) : '') + '</b> · ' + ago(q.received_at) + (v.sent ? ' · ' + v.replied + '/' + v.sent + ' replies' : '') + (v.wins ? ' · ' + v.wins + ' won' : '') + '</div></td>' +
       '<td style="padding:8px 6px;vertical-align:top;text-align:right">' + px + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text-2)">' + fmtN(q.qty) + (q.moq ? '<div style="font-size:10px">MOQ ' + fmtN(q.moq) + '</div>' : '') + '</td>' +
       '<td style="padding:8px 6px;vertical-align:top;font-size:11.5px;color:var(--text-2)">' + esc(q.dc || '—') + '<div style="font-size:10px">' + esc(q.lead_time || '') + '</div></td>' +
@@ -244,6 +292,7 @@ function viewQuotes(d){
   }).join('');
   var hidden = d.quotes.filter(function(q){ return q.status === 'hidden'; }).length;
   return card(h3('Replies (' + d.quotes.length + ')', hidden ? btn(SRC.showHidden ? 'Hide hidden' : 'Show ' + hidden + ' hidden', 'data-src="toggleHidden"') : '') +
+    quoteSortBar(d) +
     '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left"><th style="padding:4px 6px">VENDOR</th><th style="text-align:right;padding:4px 6px">PRICE</th><th>QTY</th><th>DC / LEAD</th><th>AI READ</th><th></th></tr>' + rows + '</table></div>');
 }
 
@@ -667,6 +716,8 @@ function ensureClick(){
       else if (a === 'analyze') { SRC.busy.analyze = true; rerender(); try { SRC.cur = await api('/rfq/' + SRC.cur.rfq.id + '/analyze', 'POST', {}); } finally { SRC.busy.analyze = false; rerender(); } }
       else if (a === 'award') { if (!confirm('Mark this quote as the winner? (logs a PO for the vendor\'s scorecard)')) return; SRC.cur = await api('/rfq/' + SRC.cur.rfq.id, 'PATCH', { award_quote_id:+b.dataset.q }); toast('Awarded', 'success'); rerender(); }
       else if (a === 'hideq') { SRC.cur = await api('/rfq/' + SRC.cur.rfq.id + '/quote', 'PATCH', { quote_id:+b.dataset.q, status:b.dataset.st }); rerender(); }
+      else if (a === 'qsort') { if ((SRC.qsort || 'price') === k) SRC.qdir = -(SRC.qdir || qDefDir(k)); else { SRC.qsort = k; SRC.qdir = qDefDir(k); } rerender(); }
+      else if (a === 'qregion') { SRC.qregion = k || null; rerender(); }
       else if (a === 'toggleHidden') { SRC.showHidden = !SRC.showHidden; rerender(); }
       else if (a === 'rate') { var note = prompt(+b.dataset.v > 0 ? 'What went well? (optional)' : 'What went wrong? (optional)') ; if (note === null) return; await api('/vendor/event', 'POST', { vendor_key:k, type:'rating', value:+b.dataset.v, note:note, rfq_id:SRC.cur && SRC.cur.rfq.id, quote_id:+b.dataset.q }); toast('Saved to vendor scorecard', 'success'); await refreshCur(); }
       else if (a === 'draft') {

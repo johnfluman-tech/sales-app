@@ -121,13 +121,13 @@ async function vendorStats(env, keys) {
         WHERE q.vendor_key IN (${qs}) GROUP BY q.vendor_key`).bind(...part).all();
     const ev = await env.DB.prepare(`SELECT vendor_key, SUM(type = 'rating' AND value > 0) up, SUM(type = 'rating' AND value < 0) down,
         SUM(type = 'quality_issue') quality, SUM(type = 'po') pos FROM src_events WHERE vendor_key IN (${qs}) GROUP BY vendor_key`).bind(...part).all();
-    const v = await env.DB.prepare(`SELECT vendor_key, name, tag, tag_reason, ai_summary FROM src_vendors WHERE vendor_key IN (${qs})`).bind(...part).all();
+    const v = await env.DB.prepare(`SELECT vendor_key, name, country, tag, tag_reason, ai_summary FROM src_vendors WHERE vendor_key IN (${qs})`).bind(...part).all();
     for (const k of part) out[k] = { sent: 0, replied: 0, avg_h: null, quotes: 0, nostock: 0, wins: 0, up: 0, down: 0, quality: 0, pos: 0 };
     for (const r of sends.results || []) Object.assign(out[r.vendor_key], { sent: r.n, replied: r.replied || 0, avg_h: r.avg_h, last_sent: r.last_sent });
     for (const r of quotes.results || []) Object.assign(out[r.vendor_key], { quotes: r.quotes || 0, nostock: r.nostock || 0, risk: r.risk });
     for (const r of wins.results || []) out[r.vendor_key].wins = r.n;
     for (const r of ev.results || []) Object.assign(out[r.vendor_key], { up: r.up || 0, down: r.down || 0, quality: r.quality || 0, pos: r.pos || 0 });
-    for (const r of v.results || []) Object.assign(out[r.vendor_key], { name: r.name, tag: r.tag, tag_reason: r.tag_reason, ai_summary: r.ai_summary });
+    for (const r of v.results || []) Object.assign(out[r.vendor_key], { name: r.name, country: r.country, tag: r.tag, tag_reason: r.tag_reason, ai_summary: r.ai_summary });
   }
   return out;
 }

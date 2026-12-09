@@ -429,6 +429,10 @@ function qColPrefs(){
   SRC.qcolOrder = order; SRC.qcolHide = SRC.qcolHide || {};
   return order.filter(function(id){ return !SRC.qcolHide[id]; }).map(function(id){ return QCOLS.filter(function(c){ return c.id === id; })[0]; });
 }
+function qColW(c){
+  if (!SRC.qcolW) { try { SRC.qcolW = JSON.parse(localStorage.getItem('src_qw') || '{}') || {}; } catch(e) { SRC.qcolW = {}; } }
+  return SRC.qcolW[c.id] || c.w;
+}
 function qColSave(){ try { localStorage.setItem('src_qcols', JSON.stringify(SRC.qcolOrder)); localStorage.setItem('src_qhide', JSON.stringify(SRC.qcolHide || {})); } catch(e) {} }
 function qColMove(id, toId){
   var o = SRC.qcolOrder.slice(), i = o.indexOf(id); if (i < 0 || id === toId) return;
@@ -443,7 +447,7 @@ function qColPanel(){
         '<span data-src="qcolMv" data-k="' + id + '" data-d="-1" style="cursor:pointer;color:var(--text-3)">◀</span>' +
         '<label style="cursor:pointer"><input type="checkbox" data-src="qcolTog" data-k="' + id + '"' + (SRC.qcolHide[id] ? '' : ' checked') + '> ' + esc(c.label) + '</label>' +
         '<span data-src="qcolMv" data-k="' + id + '" data-d="1" style="cursor:pointer;color:var(--text-3)">▶</span></span>'; }).join('') + '</div>' +
-    '<div style="margin-top:8px">' + btn('Reset columns', 'data-src="qcolReset"') + '</div></div>';
+    '</div>';
 }
 function qTopScrollSync(){
   var w = document.getElementById('src-qwrap'), t = document.getElementById('src-qtop'); if (!w || !t) return;
@@ -456,7 +460,27 @@ function qTopScrollSync(){
 }
 function qInitDrag(){
   if (window.__srcQDrag) return; window.__srcQDrag = 1;
-  document.addEventListener('dragstart', function(ev){ var th = ev.target.closest && ev.target.closest('th[data-qcol]'); if (!th) return; SRC.qDragCol = th.dataset.qcol; ev.dataTransfer.effectAllowed = 'move'; try { ev.dataTransfer.setData('text/plain', th.dataset.qcol); } catch(e) {} });
+  // big scroll bars on the replies table (3x normal)
+  var st = document.createElement('style');
+  st.textContent = '#src-qwrap::-webkit-scrollbar,#src-qtop::-webkit-scrollbar{height:36px;width:36px}' +
+    '#src-qwrap::-webkit-scrollbar-track,#src-qtop::-webkit-scrollbar-track{background:var(--s2);border-radius:8px}' +
+    '#src-qwrap::-webkit-scrollbar-thumb,#src-qtop::-webkit-scrollbar-thumb{background:var(--border-hi);border-radius:8px;border:5px solid var(--s2)}' +
+    '#src-qwrap::-webkit-scrollbar-thumb:hover,#src-qtop::-webkit-scrollbar-thumb:hover{background:var(--text-3)}' +
+    '#src-qwrap::-webkit-scrollbar-corner{background:var(--s2)}';
+  document.head.appendChild(st);
+  // column resize: drag the right edge of a header
+  document.addEventListener('mousedown', function(ev){
+    var h = ev.target.closest && ev.target.closest('[data-qres]'); if (!h) return;
+    ev.preventDefault(); ev.stopPropagation();
+    var id = h.dataset.qres, th = h.parentNode, x0 = ev.clientX, w0 = th.getBoundingClientRect().width;
+    SRC.qResizing = id; th.draggable = false; document.body.style.cursor = 'col-resize';
+    var cells = document.querySelectorAll('[data-qc="' + id + '"]');
+    function mv(e){ var w = Math.max(60, Math.round(w0 + e.clientX - x0)); for (var i = 0; i < cells.length; i++) { cells[i].style.width = cells[i].style.minWidth = cells[i].style.maxWidth = w + 'px'; } SRC.qcolW[id] = w; }
+    function up(){ document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); document.body.style.cursor = ''; th.draggable = true; SRC.qResizing = null;
+      try { localStorage.setItem('src_qw', JSON.stringify(SRC.qcolW)); } catch(e) {} qTopScrollSync(); }
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  }, true);
+  document.addEventListener('dragstart', function(ev){ var th = ev.target.closest && ev.target.closest('th[data-qcol]'); if (!th) return; if (SRC.qResizing) { ev.preventDefault(); return; } SRC.qDragCol = th.dataset.qcol; ev.dataTransfer.effectAllowed = 'move'; try { ev.dataTransfer.setData('text/plain', th.dataset.qcol); } catch(e) {} });
   document.addEventListener('dragover', function(ev){ var th = ev.target.closest && ev.target.closest('th[data-qcol]'); if (th && SRC.qDragCol) { ev.preventDefault(); th.style.boxShadow = 'inset 3px 0 0 var(--gold)'; } });
   document.addEventListener('dragleave', function(ev){ var th = ev.target.closest && ev.target.closest('th[data-qcol]'); if (th) th.style.boxShadow = ''; });
   document.addEventListener('drop', function(ev){ var th = ev.target.closest && ev.target.closest('th[data-qcol]'); if (!th || !SRC.qDragCol) return; ev.preventDefault(); qColMove(SRC.qDragCol, th.dataset.qcol); SRC.qDragCol = null; rerender(); });
@@ -476,9 +500,9 @@ function viewQuotes(d){
     var rowBg = isAward ? 'var(--green-bg)' : BG;
     var trs = 'border-top:2px solid var(--border);' + (q.status === 'hidden' ? 'opacity:.45;' : '') + 'background:' + rowBg + ';';
     var cells = cols.map(function(c, i){
-      return '<td style="padding:9px 10px;vertical-align:top;min-width:' + c.w + 'px;max-width:' + (c.w + 120) + 'px;' + (c.align ? 'text-align:' + c.align + ';' : '') +
-        (i === 0 ? 'position:sticky;left:0;z-index:1;background:' + rowBg + ';box-shadow:1px 0 0 var(--border);' : '') + '">' + c.cell(q, v, d) +
-        (i === 0 ? '<div style="margin-top:4px;display:flex;gap:3px">' + btn('\u25C0', 'data-src="qscroll" data-d="-1" title="Scroll left"') + btn('\u25B6', 'data-src="qscroll" data-d="1" title="Scroll right"') + btn('\u23ED', 'data-src="qscroll" data-d="9" title="Jump to far right"') + '</div>' : '') + '</td>';
+      var cw = qColW(c);
+      return '<td data-qc="' + c.id + '" style="padding:9px 10px;vertical-align:top;overflow-wrap:anywhere;width:' + cw + 'px;min-width:' + cw + 'px;max-width:' + cw + 'px;' + (c.align ? 'text-align:' + c.align + ';' : '') +
+        (i === 0 ? 'position:sticky;left:0;z-index:1;background:' + rowBg + ';box-shadow:1px 0 0 var(--border);' : '') + '">' + c.cell(q, v, d) + '</td>';
     }).join('');
     var actions = (q.kind === 'quote' ? (isAward ? chip('AWARDED', 'var(--green)') : btn('Award', 'data-src="award" data-q="' + q.id + '"', 'good')) : '') +
       (q.email ? btn('✉ Reply', 'data-src="reply" data-q="' + q.id + '"', 'primary') : '') +
@@ -487,7 +511,7 @@ function viewQuotes(d){
       btn(q.status === 'hidden' ? 'Unhide' : 'Hide', 'data-src="hideq" data-q="' + q.id + '" data-st="' + (q.status === 'hidden' ? 'active' : 'hidden') + '"');
     // second line: pinned to the visible area so it never scrolls off-screen
     var detail = '<div style="position:sticky;left:0;width:min(1250px,calc(100vw - 120px));display:flex;gap:14px;align-items:flex-start">' +
-      '<div style="flex:0 0 auto;display:flex;gap:4px;flex-wrap:wrap;max-width:300px">' + actions + '<span style="display:inline-flex;gap:2px;margin-left:6px">' + btn('\u25C0', 'data-src="qscroll" data-d="-1" title="Scroll table left"') + btn('\u25B6', 'data-src="qscroll" data-d="1" title="Scroll table right"') + '</span></div>' +
+      '<div style="flex:0 0 auto;display:flex;gap:4px;flex-wrap:wrap;max-width:300px">' + actions + '</div>' +
       '<div style="flex:1;min-width:0;font-size:11.5px;color:var(--text-2)">' + qQuestions(q) +
         '<span style="font-family:var(--mono);font-size:9.5px;color:var(--text-3)">AI READ · ' + esc(String(q.kind || '').replace('_', ' ').toUpperCase()) + '</span> ' + esc(q.summary || '') +
         '<div>' + riskChip(q.risk) + (q.flags || []).map(function(f){ return chip(f, 'var(--orange)'); }).join('') + (q.has_attachment ? chip('📎 attachment') : '') + '</div>' +
@@ -498,14 +522,16 @@ function viewQuotes(d){
   }).join('');
   var hidden = d.quotes.filter(function(q){ return q.status === 'hidden'; }).length;
   var head = cols.map(function(c, i){
-    return '<th data-qcol="' + c.id + '" draggable="true" title="Drag left/right to move this column" style="padding:8px 10px;min-width:' + c.w + 'px;cursor:grab;position:sticky;top:0;z-index:' + (i === 0 ? 3 : 2) + ';background:var(--s2);border-bottom:1px solid var(--border-hi);' + (i === 0 ? 'left:0;' : '') + (c.align ? 'text-align:' + c.align + ';' : '') + '">' +
-      '<span style="color:var(--text-3);margin-right:4px">⠇</span>' + qSortLink(c.label, c.sort) + (c.sort2 ? '<div style="margin-top:2px">' + qSortLink(c.label2, c.sort2) + '</div>' : '') + '</th>';
+    var cw = qColW(c);
+    return '<th data-qcol="' + c.id + '" data-qc="' + c.id + '" draggable="true" title="Drag to move this column \u00b7 drag the right edge to widen it" style="padding:8px 14px 8px 10px;width:' + cw + 'px;min-width:' + cw + 'px;max-width:' + cw + 'px;cursor:grab;position:sticky;top:0;z-index:' + (i === 0 ? 3 : 2) + ';background:var(--s2);border-bottom:1px solid var(--border-hi);' + (i === 0 ? 'left:0;' : '') + (c.align ? 'text-align:' + c.align + ';' : '') + '">' +
+      '<span style="color:var(--text-3);margin-right:4px">⠇</span>' + qSortLink(c.label, c.sort) + (c.sort2 ? '<div style="margin-top:2px">' + qSortLink(c.label2, c.sort2) + '</div>' : '') +
+      '<div data-qres="' + c.id + '" title="Drag to resize" style="position:absolute;top:0;right:0;bottom:0;width:10px;cursor:col-resize;border-right:3px solid var(--border-hi)"></div></th>';
   }).join('');
   setTimeout(qTopScrollSync, 0);
-  return card(h3('Replies (' + d.quotes.length + ')', btn('⚙ Columns', 'data-src="qcolPanel"') + (hidden ? ' ' + btn(SRC.showHidden ? 'Hide hidden' : 'Show ' + hidden + ' hidden', 'data-src="toggleHidden"') : '')) +
+  return card(h3('Replies (' + d.quotes.length + ')', btn('\u2699 Columns', 'data-src="qcolPanel"') + ' ' + btn('\u21BA Reset columns', 'data-src="qcolReset"') + (hidden ? ' ' + btn(SRC.showHidden ? 'Hide hidden' : 'Show ' + hidden + ' hidden', 'data-src="toggleHidden"') : '')) +
     quoteSortBar(d) + qColPanel() +
-    '<div style="font-size:10.5px;color:var(--text-3);margin:4px 0">Scroll sideways with the bar above or below the table (or Shift + mouse wheel). Drag a column header to move it; ⚙ Columns to show/hide.</div>' +
-    '<div id="src-qtop" style="overflow-x:auto;overflow-y:hidden;height:16px"><div style="height:1px"></div></div>' +
+    '<div style="font-size:10.5px;color:var(--text-3);margin:4px 0">Scroll sideways with the bar above or below the table (or Shift + mouse wheel). Drag a header to move a column, drag its right edge to widen it; \u2699 Columns to show/hide; \u21BA Reset columns puts everything back.</div>' +
+    '<div id="src-qtop" style="overflow-x:scroll;overflow-y:hidden;height:38px"><div style="height:1px"></div></div>' +
     '<div id="src-qwrap" style="overflow:auto;max-height:78vh;border:1px solid var(--border);border-radius:6px"><table style="width:max-content;min-width:100%;border-collapse:separate;border-spacing:0"><thead><tr style="color:var(--text-3);font-family:var(--mono);font-size:10px;text-align:left">' + head + '</tr></thead><tbody>' + rows + '</tbody></table></div>');
 }
 
@@ -950,11 +976,10 @@ function ensureClick(){
         draftModal({ kind:'reply', to:rq.email, vendor:rq.vendor_name, thread_id:rq.thread_id, questions:rq.questions || [], excerpt:rq.excerpt || '', text:'Hi,\n\n' }, SRC.cur.rfq);
         setTimeout(function(){ var t = document.getElementById('src-dr-text'); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }, 50);
       }
-      else if (a === 'qscroll') { var qw = document.getElementById('src-qwrap'); if (qw) { var dd = +b.dataset.d; qw.scrollBy({ left: dd === 9 ? qw.scrollWidth : dd < 0 && dd !== -1 ? -qw.scrollWidth : dd * Math.max(400, qw.clientWidth * 0.7), behavior:'smooth' }); } return; }
       else if (a === 'qcolPanel') { SRC.qcolPanel = !SRC.qcolPanel; rerender(); }
       else if (a === 'qcolTog') { SRC.qcolHide[k] = !b.checked; if (SRC.qcolOrder.filter(function(id){ return !SRC.qcolHide[id]; }).length === 0) SRC.qcolHide[k] = false; qColSave(); rerender(); }
       else if (a === 'qcolMv') { var oi = SRC.qcolOrder.indexOf(k), ni = oi + (+b.dataset.d); if (ni >= 0 && ni < SRC.qcolOrder.length) { SRC.qcolOrder.splice(oi, 1); SRC.qcolOrder.splice(ni, 0, k); qColSave(); } rerender(); }
-      else if (a === 'qcolReset') { SRC.qcolOrder = null; SRC.qcolHide = {}; try { localStorage.removeItem('src_qcols'); localStorage.removeItem('src_qhide'); } catch(e) {} qColPrefs(); rerender(); }
+      else if (a === 'qcolReset') { SRC.qcolOrder = null; SRC.qcolHide = {}; SRC.qcolW = {}; SRC.qScrollX = 0; try { localStorage.removeItem('src_qcols'); localStorage.removeItem('src_qhide'); localStorage.removeItem('src_qw'); } catch(e) {} qColPrefs(); rerender(); }
       else if (a === 'closeModal') { var mm = document.getElementById('src-modal'); if (mm) mm.remove(); }
       else if (a === 'sendDraft') {
         var D = SRC.draft; if (!D) return;

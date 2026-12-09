@@ -342,11 +342,24 @@ function quoteSortBar(d){
     row('REPORTS', 'reports', [['active','\u26A0 Alerts / disputes / bad parts'],['archived','Archived only'],['idtheft','Identity theft only'],['clean','Clean']], cnt(function(q, v){ return eraiStatus(v); })) +
     row('COO', 'coo', Object.keys(cnt(function(q){ return cooOf(q) || 'not stated'; })).sort().map(function(c){ return [c, c]; }), cnt(function(q){ return cooOf(q) || 'not stated'; })) +
     row('TARIFF', 'tariff', [['high', TARIFF_LABEL.high], ['check', TARIFF_LABEL.check], ['low', TARIFF_LABEL.low], ['unknown', TARIFF_LABEL.unknown]], cnt(function(q, v){ return tariffOf(q, v); })) +
+    row('AVAILABLE', 'avail', [['stock', AVAIL_LABEL.stock], ['lt', AVAIL_LABEL.lt], ['unk', AVAIL_LABEL.unk], ['none', AVAIL_LABEL.none]], cnt(function(q){ return availOf(q); })) +
     row('BOUGHT', 'bought', [['yes','Bought from before'],['no','Never bought']], cnt(function(q, v){ return v.po_hist ? 'yes' : 'no'; })) +
     row('AGE', 'age', [['new','Under 3 yrs'],['mid','3\u201310 yrs'],['old','10+ yrs'],['unk','Unknown']], cnt(function(q, v){ return ageBand(v); })) +
     row('TYPE', 'kind', [['quote','Quote'],['no_stock','No stock'],['question','Question'],['declined','Declined'],['auto_reply','Auto reply'],['other','Other']], cnt(function(q){ return q.kind; })) +
     '<div style="display:flex;gap:6px;align-items:center"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3);min-width:62px">SEARCH</span><input id="src-qtext" value="' + esc(SRC.qf.text || '') + '" placeholder="vendor, email, DC, condition…" style="' + INP + ';max-width:240px;padding:4px 8px;font-size:11.5px"></div></div>';
 }
+// availability: stock = ships within ~5 days, lt = longer lead time, none = no stock, unk = not stated
+function availOf(q){
+  if (q.kind === 'no_stock' || q.kind === 'declined') return 'none';
+  var t = String(q.lead_time || '').toLowerCase();
+  if (q.lead_days != null && q.lead_days !== '') return +q.lead_days <= 5 ? 'stock' : 'lt';
+  if (/stock|on ?hand|in ?hand|ready|ship(s|ping)? (today|now|immediately|same)|immediate/.test(t)) return 'stock';
+  var m = t.match(/(\d+)\s*(?:-\s*(\d+))?\s*(day|d\b|week|wk|w\b|month)/);
+  if (m) { var n = +(m[2] || m[1]); var days = /week|wk|w\b/.test(m[3]) ? n * 7 : /month/.test(m[3]) ? n * 30 : n; return days <= 5 ? 'stock' : 'lt'; }
+  if (t) return 'lt';
+  return q.kind === 'quote' ? 'unk' : 'none';
+}
+var AVAIL_LABEL = { stock:'In stock (ships \u2264 5 days)', lt:'Lead time (longer)', none:'No stock', unk:'Not stated' };
 function qMemberKey(v){ var e = eraiOf(v); return !e ? 'unchecked' : !e.found ? 'none' : e.member ? 'member' : 'listed'; }
 function qPass(q, v){
   var f = SRC.qf;
@@ -356,6 +369,7 @@ function qPass(q, v){
   if (f.kind && q.kind !== f.kind) return false;
   if (f.age && ageBand(v) !== f.age) return false;
   if (f.bought && (v.po_hist ? 'yes' : 'no') !== f.bought) return false;
+  if (f.avail && availOf(q) !== f.avail) return false;
   if (f.coo && (cooOf(q) || 'not stated') !== f.coo) return false;
   if (f.tariff && tariffOf(q, v) !== f.tariff) return false;
   if (f.text) { var t = (q.vendor_name + ' ' + q.email + ' ' + (q.dc || '') + ' ' + (q.condition || '') + ' ' + (q.summary || '') + ' ' + (q.coo || '')).toLowerCase(); if (t.indexOf(f.text.toLowerCase()) < 0) return false; }
@@ -528,7 +542,7 @@ function viewQuotesCompact(d, qs){
     vendor += '<div style="margin-top:4px">' + poCell(v) + '</div>';
     var erai = eraiMemberCell(v) + '<div style="margin-top:4px">' + eraiReportsCell(v) + '</div>';
     var part = col('mpn') + '<div style="margin-top:4px">' + qKv('DC', q.dc ? esc(q.dc) : ns) + qKv('COO', cooOf(q) ? esc(cooOf(q)) : ns) + qKv('PKG', q.packaging ? esc(q.packaging) : ns) + qKv('COND', q.condition ? esc(q.condition) : ns) + '</div>';
-    var offer = col('price') + '<div style="margin-top:4px">' + qKv('QTY', q.qty ? fmtN(q.qty) : ns) + qKv('MOQ', q.moq ? fmtN(q.moq) : ns) + qKv('LT', q.lead_time ? esc(q.lead_time) : ns) + qKv('TERMS', q.terms ? esc(q.terms) : ns) + '</div>';
+    var offer = col('price') + '<div style="margin-top:4px">' + qKv('QTY', q.qty ? fmtN(q.qty) : ns) + qKv('MOQ', q.moq ? fmtN(q.moq) : ns) + qKv('LT', (q.lead_time ? esc(q.lead_time) : ns) + ' ' + (function(a){ return a === 'stock' ? chip('in stock', 'var(--green)') : a === 'lt' ? chip('lead time', 'var(--gold)') : ''; })(availOf(q))) + qKv('TERMS', q.terms ? esc(q.terms) : ns) + '</div>';
     var risk = '<div style="margin-bottom:4px"><span style="font-family:var(--mono);font-size:9.5px;color:var(--text-3)">TARIFF</span><br>' + col('tariff') + '</div>' + riskChip(q.risk) +
       (q.flags || []).map(function(f){ return '<div>' + chip(f, 'var(--orange)') + '</div>'; }).join('') + (q.has_attachment ? '<div>' + chip('📎 attachment') + '</div>' : '');
     var read = qQuestions(q) + '<span style="font-family:var(--mono);font-size:9.5px;color:var(--text-3)">AI READ · ' + esc(String(q.kind || '').replace('_', ' ').toUpperCase()) + '</span><div style="font-size:11.5px;color:var(--text-2)">' + esc(q.summary || '') + '</div>' +

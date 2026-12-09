@@ -666,12 +666,18 @@ async function analyzeRfq(env, id) {
   const quotes = d.quotes.filter(q => q.status === 'active');
   if (!quotes.length) throw new Error('No replies yet to analyze');
   const vend = d.vendors;
-  const lines = quotes.map(q => {
-    const v = vend[q.vendor_key] || {};
-    return `#${q.id} ${q.vendor_name} <${q.email}> kind=${q.kind} price=${q.price ?? '-'} ${q.currency || ''} qty=${q.qty ?? '-'} dc=${q.dc || '-'} lead=${q.lead_time || '-'} cond=${q.condition || '-'} coo=${q.coo || '-'} moq=${q.moq ?? '-'} terms=${q.terms || '-'} risk=${q.risk ?? '-'} flags=${(q.flags || []).join('; ') || '-'}
-   history: sent ${v.sent || 0}, replied ${v.replied || 0}, won ${v.wins || 0}, 👍${v.up || 0} 👎${v.down || 0}, quality issues ${v.quality || 0}${v.tag ? ', TAG ' + v.tag + (v.tag_reason ? ' (' + v.tag_reason + ')' : '') : ''}
-   says: ${clip(q.summary || q.excerpt, 220)}`;
-  }).join('\n');
+  // Dec 9: 88 replies overflowed the answer → only priced offers go in full (cheapest 45, compact); the rest are counted
+  const toUsd = q => q.price == null ? null : (String(q.currency || 'USD').toUpperCase() === 'CNY' ? q.price / 7.2 : q.price);
+  const priced = quotes.filter(q => q.price != null).sort((a, b) => toUsd(a) - toUsd(b));
+  const offers = priced.slice(0, 45);
+  const other = {}; quotes.filter(q => q.price == null).forEach(q => { other[q.kind] = (other[q.kind] || 0) + 1; });
+  const lines = offers.map(q => {
+    const v = vend[q.vendor_key] || {}, e = v.erai, h = v.po_hist;
+    return `#${q.id} ${clip(q.vendor_name, 40)} | ${q.mpn || r.mpn} | ${q.price} ${q.currency || 'USD'} | qty ${q.qty ?? '-'} | dc ${q.dc || '-'} | lead ${q.lead_time || '-'} | cond ${q.condition || '-'} | coo ${q.coo || '-'} | risk ${q.risk ?? '-'}${(q.flags || []).length ? ' | flags ' + q.flags.slice(0, 3).join('; ') : ''}` +
+      ` | hist ${v.wins || 0} won${h ? ', ' + h.pos + ' POs with us' : ''}${e && e.found ? ', ERAI ' + (e.member ? 'member' : 'listed') + (e.reports ? ' ' + e.reports + ' reports' : '') : ''}${v.tag ? ', TAG ' + v.tag : ''}`;
+  }).join('\n') + (priced.length > offers.length ? `\n(+${priced.length - offers.length} more priced offers, all more expensive than the above)` : '') +
+    (Object.keys(other).length ? '\nNon-priced replies: ' + Object.entries(other).map(([k, n]) => n + ' ' + k).join(', ') : '');
+  if (!offers.length) throw new Error('No priced offers yet to analyze (' + quotes.length + ' replies, none with a price)');
   const sys = `You are the senior buyer at Intransit Technologies, an independent electronic-components distributor (AS/ISO style quality, counterfeit avoidance matters).
 Pick the best supplier options for one RFQ. Weigh landed unit price, covering the qty, date code, lead time, condition, payment terms, risk flags and the supplier's history with us.
 A price far below the others is a counterfeit warning, not a win. Blacklisted suppliers are never recommended. CNY prices: assume ~7.2 CNY per USD when comparing and say so.
@@ -680,13 +686,15 @@ Return ONLY JSON:
  "best":[{"quote_id":0,"why":"short"}], "backup":[{"quote_id":0,"why":"short"}], "avoid":[{"quote_id":0,"why":"short"}],
  "vs_target":"how the best price compares to our target / customer price",
  "counter":[{"quote_id":0,"suggested_price":0,"why":"short"}],
- "next_steps":["short imperative steps"], "questions_to_ask":[{"quote_id":0,"question":"short"}]}`;
+ "next_steps":["short imperative steps"], "questions_to_ask":[{"quote_id":0,"question":"short"}]}
+Limits: best max 3, backup max 4, avoid max 6, counter max 3, next_steps max 4, questions_to_ask max 4. Each "why" under 15 words.
+An offer for a different part number (e.g. -REEL vs cut tape) is fine if it is the same die and packaging the customer accepts: say so.`;
   const user = `RFQ ${r.code}: ${r.mpn}${r.mfr ? ' (' + r.mfr + ')' : ''}, need ${r.qty || '?'} pcs${r.target ? ', our target $' + r.target : ''}${r.dc_req ? ', DC req ' + r.dc_req : ''}${r.need_by ? ', need by ' + r.need_by : ''}${r.customer ? ', for ' + r.customer : ''}.
 ${r.notes ? 'Notes: ' + r.notes + '\n' : ''}REPLIES:
 ${lines}`;
-  const out = await claude(env, MODEL_SMART, sys, clip(user, 14000), 1500);
+  const out = await claude(env, MODEL_SMART, sys, clip(user, 16000), 3500);
   const j = parseJsonLoose(out);
-  if (!j) throw new Error('AI returned no analysis');
+  if (!j) throw new Error('AI analysis could not be read, try Re-analyze (' + clip(String(out || ''), 80) + ')');
   await env.DB.prepare('UPDATE src_rfqs SET ai_json = ?, ai_at = ? WHERE id = ?').bind(JSON.stringify(j), nowIso(), id).run();
   return { ...(await getRfq(env, id)) };
 }

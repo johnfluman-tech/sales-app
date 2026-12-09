@@ -336,6 +336,7 @@ async function listRfqs(env, q) {
   const where = [], args = [];
   if (q.status && q.status !== 'all') { where.push('r.status = ?'); args.push(q.status); }
   if (q.mine) { where.push('r.created_by = ?'); args.push(q.mine); }
+  if (q.owners) { where.push(`LOWER(r.created_by) IN (${q.owners.map(() => '?').join(',')})`); args.push(...q.owners); }
   if (q.search) { where.push('(r.mpn LIKE ? OR r.customer LIKE ? OR r.code LIKE ?)'); const s = '%' + q.search + '%'; args.push(s, s, s); }
   const rows = await env.DB.prepare(`SELECT r.*, (SELECT COUNT(*) FROM src_sends s WHERE s.rfq_id = r.id) sent,
       (SELECT COUNT(DISTINCT vendor_key) FROM src_quotes q WHERE q.rfq_id = r.id) replied,
@@ -345,13 +346,27 @@ async function listRfqs(env, q) {
       FROM src_rfqs r ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY r.id DESC LIMIT 300`).bind(...args).all();
   return { rfqs: (rows.results || []).map(r => ({ ...r, ai_json: undefined, ai_headline: (parseJsonLoose(r.ai_json) || {}).headline || null })) };
 }
+async function teamMarket(env, owners, search) {
+  // other reps' parts: MPN + quote stats only (no code, customer, target, notes, owner)
+  const args = [...owners]; let extra = '';
+  if (search) { extra = ' AND r.mpn LIKE ?'; args.push('%' + search + '%'); }
+  const rows = (await env.DB.prepare(`SELECT r.mpn, MAX(r.qty) qty, COUNT(DISTINCT q.vendor_key) vendors,
+      SUM(q.kind = 'quote' AND q.price > 0) quotes,
+      MIN(CASE WHEN q.kind = 'quote' AND q.price > 0 AND q.status = 'active' AND COALESCE(q.currency,'USD') = 'USD' AND COALESCE(q.risk,0) < 70 THEN q.price END) best_price,
+      MAX(q.received_at) last_reply
+      FROM src_rfqs r JOIN src_quotes q ON q.rfq_id = r.id
+      WHERE LOWER(r.created_by) NOT IN (${owners.map(() => '?').join(',')})${extra}
+      GROUP BY UPPER(r.mpn) ORDER BY last_reply DESC LIMIT 100`).bind(...args).all()).results || [];
+  return rows;
+}
 async function getRfq(env, id) {
   const r = await env.DB.prepare('SELECT * FROM src_rfqs WHERE id = ?').bind(id).first();
   if (!r) throw new Error('RFQ not found');
   const sends = (await env.DB.prepare('SELECT * FROM src_sends WHERE rfq_id = ? ORDER BY id').bind(id).all()).results || [];
   const quotes = (await env.DB.prepare('SELECT * FROM src_quotes WHERE rfq_id = ? ORDER BY (kind = \'quote\') DESC, price IS NULL, price, received_at').bind(id).all()).results || [];
   const stats = await vendorStats(env, [...sends.map(s => s.vendor_key), ...quotes.map(q => q.vendor_key)]);
-  return { rfq: { ...r, ai: parseJsonLoose(r.ai_json), ai_json: undefined }, sends, quotes: quotes.map(q => ({ ...q, flags: safeArr(q.flags) })), vendors: stats };
+  return { rfq: { ...r, ai: parseJsonLoose(r.ai_json), ai_json: undefined }, sends, quotes: quotes.map(q => ({ ...q, flags: safeArr(q.flags) })), vendors: stats,
+    team_quotes: await teamQuotes(env, r.mpn, [r.id]) };
 }
 const safeArr = s => { try { const a = JSON.parse(s || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
 async function updateRfq(env, id, b, by) {
@@ -731,6 +746,32 @@ async function overview(env) {
 }
 
 // ── router ────────────────────────────────────────────────────────────
+// ── who may see an RFQ (Dec 9 2026, John) ─────────────────────────────
+// An RFQ (customer, target, notes, who we emailed) belongs to the rep who created it. Visible to: that rep,
+// their manager's team scope (sessionScope in index.js: CKaren / CMancilla / MPerezfreye see the MX team), and
+// the admin (John — ADMIN and FJohn are the same login). Vendor QUOTES (vendor, price, qty, DC) are shared with
+// everyone as "team quotes" so the whole team sees the market, but never with the customer / target / notes.
+function seeAll(session) { return !session || !session.scope; }
+function canSeeRfq(session, rfq) {
+  if (!rfq) return false;
+  if (seeAll(session)) return true;
+  return session.scope.emails.has(String(rfq.created_by || '').toLowerCase());
+}
+function scopeEmails(session) { return seeAll(session) ? null : [...session.scope.emails]; }
+// shared view of quotes on one part number, from RFQs the caller may NOT open: no customer / target / notes / email text
+async function teamQuotes(env, mpn, excludeRfqIds, days = 120) {
+  const k = mpnKey(mpn); if (k.length < 4) return [];
+  const rows = (await env.DB.prepare(`SELECT q.id, q.rfq_id, q.vendor_key, q.vendor_name, q.kind, q.mpn, q.mfr, q.qty, q.price, q.currency, q.dc, q.lead_time,
+      q.condition, q.coo, q.moq, q.risk, q.received_at, r.mpn rfq_mpn, r.created_by
+      FROM src_quotes q JOIN src_rfqs r ON r.id = q.rfq_id
+      WHERE q.status = 'active' AND q.kind IN ('quote','no_stock') AND q.received_at > ? ORDER BY q.received_at DESC LIMIT 400`)
+    .bind(new Date(Date.now() - days * 864e5).toISOString()).all()).results || [];
+  const ex = new Set(excludeRfqIds || []);
+  const stats = await vendorStats(env, rows.map(r => r.vendor_key));
+  return rows.filter(r => !ex.has(r.rfq_id) && (mpnKey(r.rfq_mpn) === k || mpnKey(r.mpn).startsWith(k) || k.startsWith(mpnKey(r.rfq_mpn))))
+    .slice(0, 100).map(r => ({ ...r, rfq_id: undefined, created_by: undefined, by: String(r.created_by || '').split('@')[0], erai: (stats[r.vendor_key] || {}).erai || null, country: (stats[r.vendor_key] || {}).country || null }));
+}
+
 export async function handleSourcing(request, env, session, url, json) {
   await ensureSchema(env);
   const p = url.pathname.replace(/^\/sourcing/, '') || '/';
@@ -739,7 +780,17 @@ export async function handleSourcing(request, env, session, url, json) {
   const body = async () => (m === 'GET' ? {} : await request.json().catch(() => ({})));
   try {
     if (p === '/overview' && m === 'GET') return json(await overview(env));
-    if (p === '/rfqs' && m === 'GET') return json(await listRfqs(env, { status: url.searchParams.get('status'), search: url.searchParams.get('q'), mine: url.searchParams.get('mine') === '1' ? by : null }));
+    if (p === '/rfqs' && m === 'GET') {
+      const out = await listRfqs(env, { status: url.searchParams.get('status'), search: url.searchParams.get('q'), mine: url.searchParams.get('mine') === '1' ? by : null, owners: scopeEmails(session) });
+      out.see_all = seeAll(session);
+      if (!seeAll(session)) out.team = await teamMarket(env, scopeEmails(session), url.searchParams.get('q'));
+      return json(out);
+    }
+    if (p === '/market' && m === 'GET') {   // shared quotes on a part number (no customer / target / notes)
+      const mpn = url.searchParams.get('mpn') || '';
+      const own = seeAll(session) ? [] : ((await env.DB.prepare(`SELECT id FROM src_rfqs WHERE created_by IN (${scopeEmails(session).map(() => '?').join(',')})`).bind(...scopeEmails(session)).all()).results || []).map(r => r.id);
+      return json({ mpn, quotes: await teamQuotes(env, mpn, own, 365) });
+    }
     if (p === '/rfqs' && m === 'POST') return json(await createRfq(env, await body(), by));
     if (p === '/parse' && m === 'POST') return json(await parseInput(env, (await body()).text || ''));
     if (p === '/sellers' && m === 'GET') return json(await sellers(env, url.searchParams.get('mpn') || '', +url.searchParams.get('qty') || 0, +url.searchParams.get('rfq') || 0, Math.min(20, +url.searchParams.get('cap') || 12)));
@@ -769,10 +820,13 @@ export async function handleSourcing(request, env, session, url, json) {
     if (p === '/vendor/event' && m === 'POST') return json(await addEvent(env, await body(), by));
     if (p === '/vendor/summary' && m === 'POST') return json(await summarizeVendor(env, ((await body()).vendor_key || '').toLowerCase()));
     if (p === '/extract-test' && m === 'POST') { const b = await body(); const rfq = b.rfq_id ? await env.DB.prepare('SELECT * FROM src_rfqs WHERE id = ?').bind(+b.rfq_id).first() : { code: 'S0000', mpn: b.mpn || '', qty: +b.qty || null, target: num(b.target) }; return json(await extractReply(env, rfq, newestPart(b.text || ''), b.subject || '', b.from || 'test@example.com', [])); }
-    if (p === '/unmatched' && m === 'GET') return json({ items: (await env.DB.prepare("SELECT * FROM src_inbox WHERE kind = 'unmatched' OR error IS NOT NULL ORDER BY received_at DESC LIMIT 100").all()).results || [] });
+    if (p === '/unmatched' && m === 'GET') return !seeAll(session) ? json({ items: [] }) : json({ items: (await env.DB.prepare("SELECT * FROM src_inbox WHERE kind = 'unmatched' OR error IS NOT NULL ORDER BY received_at DESC LIMIT 100").all()).results || [] });
     let mm = p.match(/^\/rfq\/(\d+)(\/[a-z]+)?$/);
     if (mm) {
       const id = +mm[1], sub = mm[2] || '';
+      const own = await env.DB.prepare('SELECT id, created_by FROM src_rfqs WHERE id = ?').bind(id).first();
+      if (!own) return json({ error: 'RFQ not found' }, 404);
+      if (!canSeeRfq(session, own)) return json({ error: 'This RFQ belongs to another rep. Its vendor quotes are under Team quotes.' }, 403);
       if (!sub && m === 'GET') return json(await getRfq(env, id));
       if (!sub && m === 'PATCH') return json(await updateRfq(env, id, await body(), by));
       if (sub === '/sends' && m === 'POST') return json(await logSends(env, id, (await body()).sends, by));

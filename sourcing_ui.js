@@ -147,7 +147,7 @@ function rerender(){ if (state.activeView === 'sourcing') window.renderSourcing(
 async function loadOverview(){ SRC.busy.ov = true; try { SRC.ov = await api('/overview'); } catch(e) { SRC.ov = {}; } SRC.busy.ov = false; rerender(); }
 async function loadList(){
   SRC.busy.list = true;
-  try { var j = await api('/rfqs?status=' + (SRC.filter === 'open' ? 'all' : SRC.filter) + (SRC.q ? '&q=' + encodeURIComponent(SRC.q) : '')); SRC.rfqs = j.rfqs || []; SRC.loadedList = true; }
+  try { var j = await api('/rfqs?status=' + (SRC.filter === 'open' ? 'all' : SRC.filter) + (SRC.q ? '&q=' + encodeURIComponent(SRC.q) : '')); SRC.rfqs = j.rfqs || []; SRC.team = j.team || []; SRC.seeAll = !!j.see_all; SRC.loadedList = true; }
   catch(e) { toast('Sourcing: ' + e.message, 'error'); SRC.loadedList = true; }
   SRC.busy.list = false; rerender();
 }
@@ -166,7 +166,23 @@ function viewList(){
       '<div style="font-family:var(--mono);font-size:11px;color:var(--text-2)">' + r.sent + ' sent · ' + r.replied + ' replied<br>' + r.quotes + ' quotes · best <b style="color:var(--text)">' + best + '</b> ' + vs + '</div>' +
       '<div style="font-size:11.5px;color:var(--text-2)">' + (r.ai_headline ? '✨ ' + esc(r.ai_headline) : (r.last_reply ? 'last reply ' + ago(r.last_reply) : '')) + '</div></div>';
   }).join('') : '<div style="color:var(--text-3);padding:24px;text-align:center;font-size:12px">No RFQs yet. Click <b>+ New RFQ</b> to source a part.</div>';
-  return card(h3('Sourcing RFQs', filters + ' ' + search) + list, 'padding:10px 0 0 0;overflow-x:auto');
+  var team = (SRC.team || []).length ? card(h3('Team quotes \u2014 parts other reps are sourcing', '<span style="font-size:10.5px;color:var(--text-3)">vendor prices only; their customer, target and notes stay private</span>') +
+    SRC.team.map(function(t){ return '<div data-src="market" data-k="' + esc(t.mpn) + '" style="cursor:pointer;display:grid;grid-template-columns:minmax(150px,1.3fr) minmax(160px,1.2fr) minmax(120px,1fr);gap:10px;padding:9px 12px;border-top:1px solid var(--border);font-size:12px">' +
+      '<div style="font-weight:600;color:var(--text)">' + esc(t.mpn) + '</div><div style="font-family:var(--mono);font-size:11px;color:var(--text-2)">' + t.vendors + ' vendors · ' + (t.quotes || 0) + ' quotes · best <b style="color:var(--text)">' + (t.best_price != null ? money(t.best_price) : '\u2014') + '</b></div><div style="font-size:11px;color:var(--text-3)">last reply ' + ago(t.last_reply) + '</div></div>'; }).join(''), 'padding:10px 0 0 0') : '';
+  return card(h3(SRC.seeAll ? 'Sourcing RFQs (all reps)' : 'My Sourcing RFQs', filters + ' ' + search) + list, 'padding:10px 0 0 0;overflow-x:auto') + team + viewMarket();
+}
+// read-only list of shared vendor quotes on one part number
+function teamQuoteRows(qs){
+  if (!qs || !qs.length) return '<div style="font-size:12px;color:var(--text-3)">No team quotes on this part yet.</div>';
+  return '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11.5px"><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px;text-align:left"><th style="padding:4px 6px">VENDOR</th><th>ERAI</th><th style="text-align:right">PRICE</th><th>QTY</th><th>DC / LEAD</th><th>PART</th><th>WHEN / REP</th></tr>' +
+    qs.map(function(q){ var v = { erai:q.erai, country:q.country };
+      return '<tr style="border-top:1px solid var(--border)"><td style="padding:6px;color:var(--text);font-weight:600">' + esc(q.vendor_name || q.vendor_key) + '<div style="font-size:10px;color:var(--text-3);font-weight:400">' + esc(regionOfQuote(q, v)) + '</div></td><td style="padding:6px">' + eraiCell(v) + '</td>' +
+        '<td style="padding:6px;text-align:right"><b style="color:var(--text)">' + (q.kind === 'quote' && q.price != null ? money(q.price, q.currency) : esc(String(q.kind || '').replace('_',' '))) + '</b></td><td style="padding:6px">' + fmtN(q.qty) + '</td><td style="padding:6px">' + esc(q.dc || '\u2014') + '<div style="font-size:10px;color:var(--text-3)">' + esc(q.lead_time || '') + '</div></td>' +
+        '<td style="padding:6px">' + esc(q.mpn || q.rfq_mpn || '') + (q.condition ? '<div style="font-size:10px;color:var(--text-3)">' + esc(q.condition) + '</div>' : '') + '</td><td style="padding:6px;color:var(--text-3)">' + ago(q.received_at) + '<div style="font-size:10px">' + esc(q.by || '') + '</div></td></tr>'; }).join('') + '</table></div>';
+}
+function viewMarket(){
+  var M = SRC.market; if (!M) return '';
+  return card(h3('Team quotes: ' + esc(M.mpn), btn('Close', 'data-src="marketClose"')) + (M.loading ? '<div style="font-size:12px;color:var(--text-3)">Loading\u2026</div>' : teamQuoteRows(M.quotes)));
 }
 
 function viewNew(){
@@ -198,7 +214,8 @@ function viewRfq(){
     '<div style="display:flex;gap:6px;flex-wrap:wrap">' + btn('Edit', 'data-src="editRfq"') + (r.status !== 'closed' ? btn('Close', 'data-src="closeRfq"') : btn('Reopen', 'data-src="reopenRfq"')) + '</div></div>' +
     (SRC.editing ? '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:12px">' + field('Qty', 'ef-qty', r.qty, '', 'number') + field('Target $', 'ef-target', r.target) + field('Mfr', 'ef-mfr', r.mfr) + field('Customer', 'ef-cust', r.customer) + field('DC req', 'ef-dc', r.dc_req) + field('Need by', 'ef-need', r.need_by, '', 'date') +
       '<div style="align-self:end">' + btn('Save', 'data-src="saveRfq"', 'primary') + '</div></div>' : ''));
-  return head + viewAnalysis(d) + viewQuotes(d) + viewSends(d) + viewSellers(d);
+  var tq = (d.team_quotes || []).length ? card(h3('Team quotes on this part from other RFQs (' + d.team_quotes.length + ')') + teamQuoteRows(d.team_quotes)) : '';
+  return head + viewAnalysis(d) + viewQuotes(d) + tq + viewSends(d) + viewSellers(d);
 }
 
 function viewAnalysis(d){
@@ -757,6 +774,8 @@ function ensureClick(){
       else if (a === 'award') { if (!confirm('Mark this quote as the winner? (logs a PO for the vendor\'s scorecard)')) return; SRC.cur = await api('/rfq/' + SRC.cur.rfq.id, 'PATCH', { award_quote_id:+b.dataset.q }); toast('Awarded', 'success'); rerender(); }
       else if (a === 'hideq') { SRC.cur = await api('/rfq/' + SRC.cur.rfq.id + '/quote', 'PATCH', { quote_id:+b.dataset.q, status:b.dataset.st }); rerender(); }
       else if (a === 'qsort') { if ((SRC.qsort || 'price') === k) SRC.qdir = -(SRC.qdir || qDefDir(k)); else { SRC.qsort = k; SRC.qdir = qDefDir(k); } rerender(); }
+      else if (a === 'market') { SRC.market = { mpn:k, loading:true }; rerender(); try { var mj = await api('/market?mpn=' + encodeURIComponent(k)); SRC.market = { mpn:k, quotes:mj.quotes || [] }; } catch(e) { SRC.market = null; toast(e.message, 'error'); } rerender(); }
+      else if (a === 'marketClose') { SRC.market = null; rerender(); }
       else if (a === 'qf') { SRC.qf = SRC.qf || {}; SRC.qf[b.dataset.f] = k || null; rerender(); }
       else if (a === 'toggleHidden') { SRC.showHidden = !SRC.showHidden; rerender(); }
       else if (a === 'rate') { var note = prompt(+b.dataset.v > 0 ? 'What went well? (optional)' : 'What went wrong? (optional)') ; if (note === null) return; await api('/vendor/event', 'POST', { vendor_key:k, type:'rating', value:+b.dataset.v, note:note, rfq_id:SRC.cur && SRC.cur.rfq.id, quote_id:+b.dataset.q }); toast('Saved to vendor scorecard', 'success'); await refreshCur(); }

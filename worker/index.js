@@ -1029,7 +1029,7 @@ var index_default = {
     if (path.startsWith("/sheets/")) return handleSheets(request, url, env, session);
     if (path === "/ai") return handleAI(request, env);
     // Dec 2026: Sourcing tab (RFQs to brokers, replies, vendor scorecard) — shared by the whole team, see sourcing.js
-    if (path.startsWith("/sourcing/")) return handleSourcing(request, env, session, url, (body, status = 200) => jsonResponse(body, request, status));
+    if (path.startsWith("/sourcing/")) return handleSourcing(request, env, Object.assign({}, session, { scope: sessionScope(session, env) }), url, (body, status = 200) => jsonResponse(body, request, status));
     return new Response("Not Found", { status: 404, headers: corsHeaders(request) });
   },
   // Cron (wrangler [triggers]): every 10 min pull broker replies that came to sourcing@ into the Sourcing tab

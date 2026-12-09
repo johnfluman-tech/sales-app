@@ -303,6 +303,7 @@ function sortQuotes(qs, d){
     if (k === 'coo') return cooOf(q) || '~';
     if (k === 'mpn') return String(q.mpn || '').toUpperCase();
     if (k === 'age') { var ay = vAgeYears(v); return ay == null ? -1 : ay; }
+    if (k === 'pos') return v.po_hist ? v.po_hist.pos * 1e9 + (v.po_hist.total || 0) : -1;
     if (k === 'moq') return q.moq != null ? +q.moq : 9e12;
     if (k === 'cond') return String(q.condition || '~').toLowerCase();
     if (k === 'terms') return String(q.terms || '~').toLowerCase();
@@ -326,6 +327,7 @@ function quoteSortBar(d){
     row('REPORTS', 'reports', [['active','\u26A0 Alerts / disputes / bad parts'],['archived','Archived only'],['idtheft','Identity theft only'],['clean','Clean']], cnt(function(q, v){ return eraiStatus(v); })) +
     row('COO', 'coo', Object.keys(cnt(function(q){ return cooOf(q) || 'not stated'; })).sort().map(function(c){ return [c, c]; }), cnt(function(q){ return cooOf(q) || 'not stated'; })) +
     row('TARIFF', 'tariff', [['high', TARIFF_LABEL.high], ['check', TARIFF_LABEL.check], ['low', TARIFF_LABEL.low], ['unknown', TARIFF_LABEL.unknown]], cnt(function(q, v){ return tariffOf(q, v); })) +
+    row('BOUGHT', 'bought', [['yes','Bought from before'],['no','Never bought']], cnt(function(q, v){ return v.po_hist ? 'yes' : 'no'; })) +
     row('AGE', 'age', [['new','Under 3 yrs'],['mid','3\u201310 yrs'],['old','10+ yrs'],['unk','Unknown']], cnt(function(q, v){ return ageBand(v); })) +
     row('TYPE', 'kind', [['quote','Quote'],['no_stock','No stock'],['question','Question'],['declined','Declined'],['auto_reply','Auto reply'],['other','Other']], cnt(function(q){ return q.kind; })) +
     '<div style="display:flex;gap:6px;align-items:center"><span style="font-family:var(--mono);font-size:10px;color:var(--text-3);min-width:62px">SEARCH</span><input id="src-qtext" value="' + esc(SRC.qf.text || '') + '" placeholder="vendor, email, DC, condition…" style="' + INP + ';max-width:240px;padding:4px 8px;font-size:11.5px"></div></div>';
@@ -338,6 +340,7 @@ function qPass(q, v){
   if (f.reports && eraiStatus(v) !== f.reports) return false;
   if (f.kind && q.kind !== f.kind) return false;
   if (f.age && ageBand(v) !== f.age) return false;
+  if (f.bought && (v.po_hist ? 'yes' : 'no') !== f.bought) return false;
   if (f.coo && (cooOf(q) || 'not stated') !== f.coo) return false;
   if (f.tariff && tariffOf(q, v) !== f.tariff) return false;
   if (f.text) { var t = (q.vendor_name + ' ' + q.email + ' ' + (q.dc || '') + ' ' + (q.condition || '') + ' ' + (q.summary || '') + ' ' + (q.coo || '')).toLowerCase(); if (t.indexOf(f.text.toLowerCase()) < 0) return false; }
@@ -401,6 +404,7 @@ var QCOLS = [
       return '<div style="color:var(--text);font-weight:600;cursor:pointer" data-src="vendor" data-k="' + esc(q.vendor_key) + '">' + esc(q.vendor_name) + (v.tag === 'preferred' ? ' ★' : v.tag === 'blacklist' ? ' ⛔' : '') + '</div><div style="font-size:10px;color:var(--text-3);word-break:break-all">' + esc(q.email) + '<br>' + ago(q.received_at) + (v.sent ? ' · ' + v.replied + '/' + v.sent + ' replies' : '') + (v.wins ? ' · ' + v.wins + ' won' : '') + '</div>'; } },
   { id:'region', label:'REGION', sort:'region', w:130, cell:function(q, v){ return '<span style="font-size:11.5px;color:var(--text-2)">' + esc(regionOfQuote(q, v)) + '</span>' + (quoteCountry(q, v) ? '<div style="font-size:10px;color:var(--text-3)">' + esc(quoteCountry(q, v)) + '</div>' : ''); } },
   { id:'age', label:'SUPPLIER AGE', sort:'age', w:120, cell:function(q, v){ return ageCell(v); } },
+  { id:'pos', label:'BOUGHT BEFORE', sort:'pos', w:150, cell:function(q, v){ return poCell(v); } },
   { id:'member', label:'ERAI MEMBER', sort:'member', w:190, cell:function(q, v){ return eraiMemberCell(v); } },
   { id:'reports', label:'ERAI REPORTS', sort:'reports', w:190, cell:function(q, v){ return eraiReportsCell(v); } },
   { id:'mpn', label:'MPN QUOTED', sort:'mpn', w:190, cell:function(q, v, d){ var qm = q.mpn || d.rfq.mpn; var same = mpnKeyUi(qm) === mpnKeyUi(d.rfq.mpn);
@@ -488,6 +492,13 @@ function qInitDrag(){
   document.addEventListener('drop', function(ev){ var th = ev.target.closest && ev.target.closest('th[data-qcol]'); if (!th || !SRC.qDragCol) return; ev.preventDefault(); qColMove(SRC.qDragCol, th.dataset.qcol); SRC.qDragCol = null; rerender(); });
   document.addEventListener('dragend', function(){ SRC.qDragCol = null; });
 }
+function poCell(v){
+  var h = v.po_hist;
+  if (!h) return '<div style="font-size:11px;color:var(--text-3)">🧾 never bought (CRM)</div>';
+  var amt = h.total >= 1000 ? '$' + (h.total / 1000).toFixed(h.total >= 100000 ? 0 : 1) + 'k' : '$' + Math.round(h.total);
+  return '<div style="font-size:11.5px;color:var(--green);font-weight:600" title="From CRM purchase orders' + (h.crm_name ? ' — ' + esc(h.crm_name) : '') + (h.last_num ? ' · last PO #' + esc(h.last_num) : '') + '">🧾 ' + h.pos + ' PO' + (h.pos === 1 ? '' : 's') + ' · ' + amt + '</div>' +
+    '<div style="font-size:10px;color:var(--text-3)">last ' + esc(String(h.last || '').slice(0, 10)) + (h.by_name ? ' · <span style="color:var(--gold)">name match — verify</span>' : '') + '</div>';
+}
 function qKv(label, val){ return '<div style="font-size:11.5px;line-height:1.55;color:var(--text)"><span style="display:inline-block;min-width:38px;font-family:var(--mono);font-size:9.5px;color:var(--text-3)">' + label + '</span>' + val + '</div>'; }
 function qHeadC(label, sorts){ return '<th style="padding:8px 8px;text-align:left;position:sticky;top:0;z-index:2;background:var(--s2);border-bottom:1px solid var(--border-hi);vertical-align:bottom"><div style="color:var(--text-2);font-size:10.5px;margin-bottom:3px">' + label + '</div><div style="display:flex;gap:8px;flex-wrap:wrap;font-weight:400">' + sorts.map(function(x){ return qSortLink(x[0], x[1]); }).join('') + '</div></th>'; }
 function viewQuotesCompact(d, qs){
@@ -499,6 +510,7 @@ function viewQuotesCompact(d, qs){
     var ns = '<span style="color:var(--text-3);font-size:10px">—</span>';
     var vendor = col('vendor') +
       '<div style="margin-top:4px">' + qKv('REGION', esc(regionOfQuote(q, v)) + (quoteCountry(q, v) ? ' · ' + esc(quoteCountry(q, v)) : '')) + qKv('AGE', (function(){ var a = vAgeYears(v); return a == null ? '<span style="color:var(--text-3);font-size:10px">unknown</span>' : '<b style="color:' + (a < 3 ? 'var(--orange)' : 'var(--text)') + '">' + a + ' yrs</b> <span style="font-size:10px;color:var(--text-3)">' + (v.est_year ? 'est. ' + v.est_year : 'NC ' + v.nc_year) + '</span>'; })()) + '</div>';
+    vendor += '<div style="margin-top:4px">' + poCell(v) + '</div>';
     var erai = eraiMemberCell(v) + '<div style="margin-top:4px">' + eraiReportsCell(v) + '</div>';
     var part = col('mpn') + '<div style="margin-top:4px">' + qKv('DC', q.dc ? esc(q.dc) : ns) + qKv('COO', cooOf(q) ? esc(cooOf(q)) : ns) + qKv('PKG', q.packaging ? esc(q.packaging) : ns) + qKv('COND', q.condition ? esc(q.condition) : ns) + '</div>';
     var offer = col('price') + '<div style="margin-top:4px">' + qKv('QTY', q.qty ? fmtN(q.qty) : ns) + qKv('MOQ', q.moq ? fmtN(q.moq) : ns) + qKv('LT', q.lead_time ? esc(q.lead_time) : ns) + qKv('TERMS', q.terms ? esc(q.terms) : ns) + '</div>';
@@ -516,7 +528,7 @@ function viewQuotesCompact(d, qs){
   return '<div style="overflow-y:auto;max-height:80vh;border:1px solid var(--border);border-radius:6px"><table style="width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0">' +
     '<colgroup><col style="width:17%"><col style="width:11%"><col style="width:15%"><col style="width:13%"><col style="width:9%"><col style="width:26%"><col style="width:9%"></colgroup>' +
     '<thead><tr style="color:var(--text-3);font-family:var(--mono);font-size:9.5px">' +
-    qHeadC('VENDOR', [['name','vendor'],['newest','newest'],['region','region'],['age','age']]) +
+    qHeadC('VENDOR', [['name','vendor'],['newest','newest'],['region','region'],['age','age'],['POs','pos']]) +
     qHeadC('ERAI', [['member','member'],['reports','reports']]) +
     qHeadC('PART', [['MPN','mpn'],['DC','dc'],['COO','coo']]) +
     qHeadC('OFFER', [['price','price'],['qty','qty'],['LT','lt']]) +

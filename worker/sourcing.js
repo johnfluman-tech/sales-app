@@ -55,6 +55,7 @@ async function ensureSchema(env) {
   for (const s of SCHEMA) await env.DB.prepare(s).run();
   await env.DB.prepare('ALTER TABLE src_quotes ADD COLUMN questions TEXT').run().catch(() => {});   // Dec 9: what the vendor asked us
   await env.DB.prepare('ALTER TABLE src_vendors ADD COLUMN est_year INTEGER').run().catch(() => {});  // Dec 9: year founded (NC profile)
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS src_po_hist (vkey TEXT PRIMARY KEY, crm_ids TEXT, crm_name TEXT, pos INTEGER, total REAL, first_po TEXT, last_po TEXT, last_po_num TEXT, updated_at TEXT)`).run();   // Dec 9: CRM purchase history (pushed from RDS02)
   await env.DB.prepare('ALTER TABLE src_vendors ADD COLUMN nc_year INTEGER').run().catch(() => {});   // Dec 9: year registered on netCOMPONENTS
   _schemaOk = true;
 }
@@ -139,6 +140,15 @@ async function vendorStats(env, keys) {
       // ERAI codes (John): A alerts, D disputes, RP reported bad parts = active negatives; AI archived incidents; IT identity theft (someone posing as them)
       reports: (r.a || 0) + (r.d || 0) + (r.rp || 0), archived: r.ai || 0, how: r.query || '', checked_at: r.checked_at };
     for (const r of v.results || []) Object.assign(out[r.vendor_key], { name: r.name, country: r.country, tag: r.tag, tag_reason: r.tag_reason, ai_summary: r.ai_summary, est_year: r.est_year || null, nc_year: r.nc_year || null });
+    const nameKeys = {};
+    for (const k of part) { const nk = normCo(out[k].name || ''); if (nk && nk.length >= 4) nameKeys['name:' + nk] = k; }
+    const pk = part.concat(Object.keys(nameKeys));
+    const ph = await env.DB.prepare(`SELECT * FROM src_po_hist WHERE vkey IN (${pk.map(() => '?').join(',')})`).bind(...pk).all().catch(() => ({ results: [] }));
+    for (const r of ph.results || []) {
+      const k = out[r.vkey] ? r.vkey : nameKeys[r.vkey]; if (!k) continue;
+      if (out[k].po_hist && String(r.vkey).startsWith('name:')) continue;   // a domain match beats a name match
+      out[k].po_hist = { pos: r.pos, total: r.total, first: r.first_po, last: r.last_po, last_num: r.last_po_num, crm_name: r.crm_name, by_name: String(r.vkey).startsWith('name:') };
+    }
   }
   return out;
 }
@@ -818,6 +828,32 @@ export async function handleSourcing(request, env, session, url, json) {
     if (p === '/rfqs' && m === 'POST') return json(await createRfq(env, await body(), by));
     if (p === '/parse' && m === 'POST') return json(await parseInput(env, (await body()).text || ''));
     if (p === '/sellers' && m === 'GET') return json(await sellers(env, url.searchParams.get('mpn') || '', +url.searchParams.get('qty') || 0, +url.searchParams.get('rfq') || 0, Math.min(20, +url.searchParams.get('cap') || 12)));
+    if (p === '/po-history' && m === 'POST') {   // RDS02 script pushes CRM PO totals per vendor: {rows:[{crm_id,name,emails[],www,pos,total,first_po,last_po,last_po_num}], replace:true}
+      if (!seeAll(session)) return json({ error: 'Admin only' }, 403);
+      const b = await body();
+      const agg = {};
+      const add = (k, r) => {
+        if (!k) return; const a = agg[k] || (agg[k] = { ids: [], name: r.name, pos: 0, total: 0, first: null, last: null, lastNum: '' });
+        a.ids.push(r.crm_id); a.pos += +r.pos || 0; a.total += +r.total || 0;
+        if (r.first_po && (!a.first || r.first_po < a.first)) a.first = r.first_po;
+        if (r.last_po && (!a.last || r.last_po > a.last)) { a.last = r.last_po; a.lastNum = String(r.last_po_num || ''); a.name = r.name; }
+      };
+      for (const r of (b.rows || [])) {
+        if (!(+r.pos > 0)) continue;
+        const keys = new Set();
+        for (const e of (r.emails || [])) { const k = vendorKeyOf(e); if (k) keys.add(k); }
+        const w = String(r.www || '').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split(/[\/?#]/)[0].trim();
+        if (w && w.includes('.') && !FREE_MAIL.test(w)) keys.add(w);
+        const nk = normCo(r.name || ''); if (nk && nk.length >= 4) keys.add('name:' + nk);
+        for (const k of keys) add(k, r);
+      }
+      const st = [];
+      if (b.replace) st.push(env.DB.prepare('DELETE FROM src_po_hist'));
+      for (const [k, a] of Object.entries(agg)) st.push(env.DB.prepare(`INSERT OR REPLACE INTO src_po_hist (vkey, crm_ids, crm_name, pos, total, first_po, last_po, last_po_num, updated_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+        .bind(k, [...new Set(a.ids)].join(','), clip(a.name, 120), a.pos, Math.round(a.total * 100) / 100, a.first, a.last, clip(a.lastNum, 40), nowIso()));
+      for (let i = 0; i < st.length; i += 80) await env.DB.batch(st.slice(i, i + 80));
+      return json({ ok: true, vendors_in: (b.rows || []).length, keys: Object.keys(agg).length });
+    }
     if (p === '/age-backfill' && m === 'POST') {   // admin: run each RFQ's seller search once so supplier ages get stored
       if (!seeAll(session)) return json({ error: 'Admin only' }, 403);
       const after = +((await body()).after || 0);

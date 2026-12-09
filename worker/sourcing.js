@@ -198,6 +198,9 @@ function scoreSeller(s, need, stats, prof) {
     if (stats.quality) { pts -= Math.min(40, stats.quality * 20); why.push('⚠ ' + stats.quality + ' quality issue' + (stats.quality > 1 ? 's' : '')); }
     if (stats.tag === 'preferred') { pts += 15; why.unshift('★ preferred'); }
     if (stats.tag === 'blacklist') { pts = 0; why.unshift('⛔ blacklisted' + (stats.tag_reason ? ': ' + stats.tag_reason : '')); }
+    // John Dec 9: active ERAI reports (alerts / disputes / bad parts) = huge red flag, 99% of the time not an option
+    const er = stats.erai;
+    if (er && er.found && er.reports > 0) { pts = Math.min(pts, 5); why.unshift('⛔ ERAI ' + er.reports + ' report' + (er.reports > 1 ? 's' : '')); }
   }
   return { score: Math.max(0, Math.min(100, Math.round(pts))), why };
 }
@@ -332,11 +335,12 @@ async function sellers(env, mpn, need, rfqId, profilesCap) {
     s.score = score; s.why = why; s.stats = stats[s.vendor_key];
     s.already_sent = sentTo.has(s.vendor_key);
     s.blacklisted = stats[s.vendor_key]?.tag === 'blacklist';
+    s.erai_bad = !!(stats[s.vendor_key]?.erai?.found && stats[s.vendor_key].erai.reports > 0);
   }
   list.sort((a, b) => (a.franchise - b.franchise) || b.score - a.score || b.qty - a.qty);
   // default selection: best 10 brokers we can email, not blacklisted, not already sent on this RFQ (franchise = buy online, never pre-picked)
   let picked = 0;
-  for (const s of list) { s.pick = !s.franchise && !s.blacklisted && !s.already_sent && !!s.email && picked < 10; if (s.pick) picked++; }
+  for (const s of list) { s.pick = !s.franchise && !s.blacklisted && !s.erai_bad && !s.already_sent && !!s.email && picked < 10; if (s.pick) picked++; }
   const fran = list.filter(s => s.franchise);
   return {
     mpn, need, fetched_at: nowIso(), sellers: list,
@@ -685,7 +689,8 @@ async function analyzeRfq(env, id) {
   if (!offers.length) throw new Error('No priced offers yet to analyze (' + quotes.length + ' replies, none with a price)');
   const sys = `You are the senior buyer at Intransit Technologies, an independent electronic-components distributor (AS/ISO style quality, counterfeit avoidance matters).
 Pick the best supplier options for one RFQ. Weigh landed unit price, covering the qty, date code, lead time, condition, payment terms, risk flags and the supplier's history with us.
-A price far below the others is a counterfeit warning, not a win. Blacklisted suppliers are never recommended. CNY prices: assume ~7.2 CNY per USD when comparing and say so.
+A price far below the others is a counterfeit warning, not a win. Blacklisted suppliers are never recommended.
+ACTIVE ERAI REPORTS ("ERAI ... reports" in the line = alerts, disputes or reported bad parts) are a HUGE red flag: 99% of the time not an option. Never put them in best or backup; list them under avoid with "ERAI reports". Archived-only ERAI history is a caution, not a block. CNY prices: assume ~7.2 CNY per USD when comparing and say so.
 Return ONLY JSON:
 {"headline":"one line, e.g. 'Best: Yung Kung $15.50 DC19, 2,500 pcs stock'",
  "best":[{"quote_id":0,"why":"short"}], "backup":[{"quote_id":0,"why":"short"}], "avoid":[{"quote_id":0,"why":"short"}],
@@ -700,6 +705,14 @@ ${lines}`;
   const out = await claude(env, MODEL_SMART, sys, clip(user, 16000), 3500);
   const j = parseJsonLoose(out);
   if (!j) throw new Error('AI analysis could not be read, try Re-analyze (' + clip(String(out || ''), 80) + ')');
+  // never recommend a vendor with active ERAI reports, whatever the AI said
+  const bad = new Set(quotes.filter(q => { const e = (vend[q.vendor_key] || {}).erai; return e && e.found && e.reports > 0; }).map(q => q.id));
+  if (bad.size) {
+    const moved = [];
+    for (const k of ['best', 'backup']) j[k] = (j[k] || []).filter(x => { if (bad.has(+x.quote_id)) { moved.push(x); return false; } return true; });
+    j.avoid = (j.avoid || []).concat(moved.filter(x => !(j.avoid || []).some(a => +a.quote_id === +x.quote_id)).map(x => ({ quote_id: x.quote_id, why: 'ERAI active reports \u2014 not an option' })));
+    j.counter = (j.counter || []).filter(x => !bad.has(+x.quote_id));
+  }
   await env.DB.prepare('UPDATE src_rfqs SET ai_json = ?, ai_at = ? WHERE id = ?').bind(JSON.stringify(j), nowIso(), id).run();
   return { ...(await getRfq(env, id)) };
 }
@@ -723,7 +736,7 @@ async function askRfq(env, id, b) {
   const chat = prev.slice(-10);
   const sys = `You are the senior buyer at Intransit Technologies, an independent electronic-components distributor. Answer the rep's question about the supplier replies for ONE RFQ, using ONLY the data given.
 Be direct and short (plain text, max ~180 words; short bullet lines are fine). Name vendors with their price, and refer to replies as #id when useful. If the data does not say, say so; never invent stock, prices or history.
-A price far below the cluster is a counterfeit warning. CNY ≈ 7.2 per USD. Reply #ids are database ids (not sequential); the list below is ALL active replies. -REEL / -TR suffixes are packaging variants of the same part.`;
+A price far below the cluster is a counterfeit warning. Vendors with active ERAI reports are a HUGE red flag (99% of the time not an option): always warn and never recommend them. CNY ≈ 7.2 per USD. Reply #ids are database ids (not sequential); the list below is ALL active replies. -REEL / -TR suffixes are packaging variants of the same part.`;
   const ctx = `RFQ ${r.code}: ${r.mpn}${r.mfr ? ' (' + r.mfr + ')' : ''}, need ${r.qty || '?'} pcs${r.target ? ', target $' + r.target : ''}${r.dc_req ? ', DC req ' + r.dc_req : ''}${r.need_by ? ', need by ' + r.need_by : ''}.
 ${r.notes ? 'Notes: ' + r.notes + '\n' : ''}${r.ai ? 'Earlier AI pick: ' + clip(r.ai.headline, 200) + '\n' : ''}REPLIES (${quotes.length}, cheapest first):
 ${rows.join('\n')}`;

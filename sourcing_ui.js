@@ -554,13 +554,16 @@ function qHeadC(label, sorts){ return '<th style="padding:8px 8px;text-align:lef
 function viewQuotesCompact(d, qs){
   var rows = qs.map(function(q){
     var v = d.vendors[q.vendor_key] || {}, isAward = d.rfq.award_quote_id === q.id;
-    var bg = isAward ? 'background:var(--green-bg);' : '';
+    var bg = isAward ? 'background:var(--green-bg);' : eraiReports(v) > 0 ? 'background:rgba(220,60,60,.07);' : '';
     var td = function(x, extra){ return '<td style="padding:9px 8px;vertical-align:top;overflow-wrap:anywhere;border-top:2px solid var(--border);' + (extra || '') + '">' + x + '</td>'; };
     var col = function(id){ return QCOLS.filter(function(c){ return c.id === id; })[0].cell(q, v, d); };
     var ns = '<span style="color:var(--text-3);font-size:10px">—</span>';
     var vendor = col('vendor') +
       '<div style="margin-top:4px">' + qKv('REGION', esc(regionOfQuote(q, v)) + (quoteCountry(q, v) ? ' · ' + esc(quoteCountry(q, v)) : '')) + qKv('AGE', (function(){ var a = vAgeYears(v); return a == null ? '<span style="color:var(--text-3);font-size:10px">unknown</span>' : '<b style="color:' + (a < 3 ? 'var(--orange)' : 'var(--text)') + '">' + a + ' yrs</b> <span style="font-size:10px;color:var(--text-3)">' + (v.est_year ? 'est. ' + v.est_year : 'NC ' + v.nc_year) + '</span>'; })()) + '</div>';
     vendor += '<div style="margin-top:4px">' + poCell(v) + '</div>';
+    var eraiBad = eraiReports(v) > 0;
+    if (eraiBad) vendor = '<div style="margin-bottom:5px;padding:3px 6px;background:var(--red);color:#fff;border-radius:4px;font-size:10.5px;font-weight:700">\u26D4 ERAI REPORTS \u2014 NOT AN OPTION</div>' + vendor;
+    if (eraiBad) bg += 'box-shadow:inset 4px 0 0 var(--red);';
     var erai = eraiMemberCell(v) + '<div style="margin-top:4px">' + eraiReportsCell(v) + '</div>';
     var part = col('mpn') + '<div style="margin-top:4px">' + qKv('DC', q.dc ? esc(q.dc) : ns) + qKv('COO', cooOf(q) ? esc(cooOf(q)) : ns) + qKv('PKG', q.packaging ? esc(q.packaging) : ns) + qKv('COND', q.condition ? esc(q.condition) : ns) + '</div>';
     var offer = col('price') + '<div style="margin-top:4px">' + qKv('QTY', q.qty ? fmtN(q.qty) : ns) + qKv('MOQ', q.moq ? fmtN(q.moq) : ns) + qKv('LT', (q.lead_time ? esc(q.lead_time) : ns) + ' ' + (function(a){ return a === 'stock' ? chip('in stock', 'var(--green)') : a === 'lt' ? chip('lead time', 'var(--gold)') : ''; })(availOf(q))) + qKv('TERMS', q.terms ? esc(q.terms) : ns) + '</div>';
@@ -1051,7 +1054,7 @@ function ensureClick(){
       else if (a === 'moreContacts') { readCompose(); loadAllContacts(); }
       else if (a === 'fltSent') { readCompose(); SRC.flt.sent = SRC.flt.sent === k ? null : k; rerender(); }
       else if (a === 'stopContacts') { if (SRC.contactRun) SRC.contactRun.stop = true; }
-      else if (a === 'selTop') { readCompose(); SRC.sellerSel = {}; var n = 0; visibleSellers(SRC.sellers).forEach(function(s){ if (n < 10 && !s.blacklisted && !s.already_sent && emailsFor(s).length) { SRC.sellerSel[s.key] = true; n++; } }); rerender(); }
+      else if (a === 'selTop') { readCompose(); SRC.sellerSel = {}; var n = 0; visibleSellers(SRC.sellers).forEach(function(s){ if (n < 10 && !s.blacklisted && !s.erai_bad && !s.already_sent && emailsFor(s).length) { SRC.sellerSel[s.key] = true; n++; } }); rerender(); }
       else if (a === 'selShown') { readCompose(); visibleSellers(SRC.sellers).forEach(function(s){ if (!s.blacklisted && !s.already_sent && emailsFor(s).length) SRC.sellerSel[s.key] = true; }); rerender(); }
       else if (a === 'sort') { readCompose(); var f = SRC.flt, asc = (k === 'seller' || k === 'mpn' || k === 'country'); if ((f.sort || 'score') === k) f.dir = -(f.dir || (asc ? 1 : -1)); else { f.sort = k; f.dir = asc ? 1 : -1; } rerender(); }
       else if (a === 'fltStock') { readCompose(); SRC.flt.instock = !SRC.flt.instock; rerender(); }
